@@ -1,0 +1,28 @@
+# Local secrets and runtime configuration
+API_ACCESS.txt
+RUN-ALL.log
+api/api-token.txt
+api/api_config.json
+api/.venv/
+api/logs/
+api/app/__pycache__/
+tests/__pycache__/
+tests/.pytest_cache/
+AddIn/bin/
+*.user
+*.suo
+__pycache__/
+.pytest_cache/
+*.py[cod]
+
+# Local Bridge build output and secrets
+Bridge/bin/
+Bridge/logs/
+Bridge/src/Program.cs.before_image_project.bak
+
+# Generated EPLAN project data and user Job exports
+*.elk
+*.edb/
+*.zw1
+*.zw9
+*_job_bundle.zip
