@@ -1,26 +1,32 @@
 # Image to EPLAN P8 2022
 
-A local workflow for capturing electrical drawing pages from a webcam or uploading image files, preparing a reviewed engineering JSON model, validating it against EPLAN Electric P8 2022, and creating a native EPLAN project.
+This repository currently contains the browser camera / image intake UI and its integration guide for the existing EPLAN Image-to-Project API package.
 
-## What this repository is intended to do
+## Included
 
-- Capture pages from a webcam or mobile camera in a browser.
-- Accept individual images or a ZIP archive (including numbered photo batches).
-- Create an image job and a JSON engineering-model draft.
-- Validate a reviewed model through the local API and the EPLAN add-in.
-- Create a new EPLAN project from an installed `.ept` template, producing the `.elk` project link and its `.edb` database.
+- `web/index.html`: capture pages from a webcam/mobile camera, select image files or ZIP archives, create an image Job, prepare a JSON model draft, upload a reviewed model, validate it, and request EPLAN project generation.
+- `docs/INSTALL_FA.md`: exact steps to mount the UI into the local FastAPI package.
 
-## Important engineering limitation
+## Required backend
 
-The current EPLAN writer creates Circuit pages, native symbol-backed Function/SymbolReference objects, text placements, and graphical line segments. It does **not** yet infer an electrical schematic directly from pixels, and it does **not** create native pin-to-pin electrical connections. A reviewed engineering JSON model is required; any unverified object is blocked, and non-empty `connections` arrays are rejected rather than guessed. A graphical line must not be treated as an electrical connection.
+The HTML page is a front end; it does not create an ELK file by itself. It calls these authenticated local API endpoints:
 
-## Runtime
+- `GET /v1/eplan/capabilities`
+- `POST /v1/jobs`
+- `GET /v1/jobs/{jobId}`
+- `PUT /v1/jobs/{jobId}/model`
+- `POST /v1/jobs/{jobId}/validate`
+- `POST /v1/jobs/{jobId}/build`
+- `GET /v1/jobs/{jobId}/bundle`
 
-The Windows runtime requires EPLAN Electric P8 2022 with API/Remote Client available, Python 3.11+, and the existing local EPLAN Bridge configured at `Desktop\EPLAN_2022_Bridge`. Start EPLAN, then run `RUN.bat`. The control panel is served locally at:
+It must be served from the same local FastAPI origin as the API. Follow [the Persian integration guide](docs/INSTALL_FA.md) to mount it into the existing `EPLAN_ImageToProject_API` package.
 
-- Camera / image intake UI: http://127.0.0.1:8787/
-- API documentation: http://127.0.0.1:8787/docs
+## EPLAN output and engineering limitation
 
-Keep the API and Bridge bound to loopback. Do not expose the Bridge port to a LAN or the public internet. Keep `API_ACCESS.txt` and `bridge.config.json` private.
+The existing EPLAN 2022 writer creates a new project from an installed `.ept` template and saves the `.elk` project link with its `.edb` database. It creates Circuit pages, native symbol-backed Function/SymbolReference objects, text placements, and graphical line segments.
 
-See `README_FA.md` and `docs/IMAGE_TO_ELK_WORKFLOW_FA.md` in the downloadable package for the full setup and engineering workflow.
+It does **not** yet infer a complete electrical schematic directly from pixels and does **not** create native pin-to-pin electrical connections. A reviewed engineering JSON model is required. Unverified objects are blocked, and non-empty `connections` arrays are rejected rather than guessed. A graphical line must not be treated as an electrical connection.
+
+## Local security
+
+Run the API on `127.0.0.1`. Do not expose the Bridge port to a LAN or the public internet. Keep `API_ACCESS.txt` and `bridge.config.json` private.
