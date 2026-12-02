@@ -1,39 +1,42 @@
 # imageToEPLAN — EPLAN P8 2022
 
-This repository provides a Windows-local application for receiving electrical drawing photos, validating a reviewed engineering model, and creating a new native EPLAN P8 project (`.elk` plus `.edb`).
+The complete source code is prepared as a checksum-verified Windows source bundle. This repository's bootstrap files let an existing clone restore the full application without overwriting the user's local Git metadata.
 
-## Important scope statement
+## First-time source restoration
 
-The current release implements local image intake, FastAPI job management, a fixed/allow-listed Bridge, and an EPLAN 2022 Add-in that creates Circuit pages, symbol-backed functions, text and verified graphical lines. It does **not** yet perform reliable automatic electrical-schematic recognition from pixels, and it does **not** create native pin-to-pin electrical connections. Therefore, selecting a folder of photos does not yet convert it unattended into a complete, electrically connected schematic. Empty/unreviewed drafts are intentionally blocked from Build.
+Your local clone should be at `F:\imageToEplan`.
 
-## Windows startup
+1. Run `GET_FROM_GIT.bat` to obtain the bootstrap scripts.
+2. Download `imageToEplan_source_bundle.zip` from the ChatGPT conversation and copy it to the repository root (next to this README).
+3. Run `RESTORE_SOURCE.bat`. It verifies SHA-256, extracts the source files, and removes the temporary ZIP.
+4. Run `SEND_TO_GIT.bat` once and use commit message `Add complete imageToEplan application source`. This publishes all unpacked source files to this repository. Do not send images, project files or secrets.
 
-1. Install EPLAN Electric P8 2022, Python 3.11+ (including `py.exe`), Git, and the .NET Framework 4.x C# compiler.
-2. Double-click `RUN.bat`. If EPLAN is not running, the launcher attempts to start `W3u.exe` or `Eplan.exe`; sign-in, activation or workspace prompts may need manual interaction.
-3. On first startup, choose the EPLAN `Bin` folder when requested. It must contain `Eplan.EplApi.RemoteClientu.dll`.
-4. The launcher builds the local Bridge and Add-in, connects to EPLAN, verifies the Add-in capabilities action, prepares FastAPI and opens `http://127.0.0.1:8787/`.
-5. In Edge/Chrome choose the Windows folder containing the drawing photos, or choose individual files / a ZIP archive. Up to 150 source images are uploaded into a local Job.
-6. Complete and review the engineering JSON model, upload it, validate it, and request Build. The resulting `.elk` and `.edb` are written under `Documents\\EPLAN_ImageToProject\\Output\\<ProjectName>`.
+After the first source commit, ordinary synchronization uses only `GET_FROM_GIT.bat` and `SEND_TO_GIT.bat`.
 
-See [README_FA.md](README_FA.md) for the full Persian workflow.
+## Application purpose
 
-## Repository scripts
+A Windows-local application foundation for receiving electrical drawing photos (folder, camera, individual images or ZIP), maintaining image Jobs, validating a reviewed engineering JSON model and communicating with EPLAN Electric P8 2022 via FastAPI, a local authenticated Bridge and an EPLAN Add-in.
 
-- `RUN.bat` — build/start the local Bridge, compile/register the Add-in, start the API and open the UI.
-- `GET_FROM_GIT.bat` — safe fast-forward pull; refuses to overwrite a dirty working tree.
-- `SEND_TO_GIT.bat` — stage, commit and push changes; local secrets and image/project files are blocked.
-- `Run-All.ps1` — detailed setup with `RUN-ALL.log` diagnostics.
+The full source bundle includes:
 
-## Local endpoints
+- `RUN.bat` and `Run-All.ps1` — build/start the local Bridge and Add-in, start the FastAPI service, and open the browser UI.
+- `GET_FROM_GIT.bat` — safe fast-forward-only pull; refuses to overwrite a dirty working tree.
+- `SEND_TO_GIT.bat` — commit and push; blocks local tokens, settings, images and EPLAN output files.
+- `RESTORE_SOURCE.bat` — one-time checksum-verified bootstrap extraction.
+- `api/` — FastAPI image intake, job/model validation and EPLAN orchestration.
+- `Bridge/` and `AddIn/` — loopback-only Bridge and EPLAN 2022 API Add-in.
+- `web/` — browser camera and Windows folder-selection UI.
+
+## Critical engineering limitation
+
+This release does **not** yet perform reliable automatic electrical-schematic interpretation from image pixels, and it does **not** create native electrical Pin-to-Pin connections. The current EPLAN writer creates Circuit pages, symbol-backed functions, texts and graphical line placements from a reviewed engineering model, then creates a new `.elk` project and `.edb` database from a real `.ept` template. A graphical line is not an electrical connection. Empty or unverified models are intentionally rejected. Therefore selecting a photo folder alone does not yet produce a complete wired schematic.
+
+The EPLAN Add-in must be compiled and tested on the actual Windows installation with EPLAN P8 2022 and its API DLLs. A successful Python/JavaScript test run does not certify real EPLAN project creation.
+
+## Local endpoints (after full source restoration)
 
 - UI: `http://127.0.0.1:8787/`
 - FastAPI Swagger: `http://127.0.0.1:8787/docs`
 - Bridge: `http://127.0.0.1:8765` (loopback only; do not expose publicly)
 
-## Security
-
-Generic arbitrary EPLAN Action execution remains disabled (`executeActions=false`). Keep `API_ACCESS.txt`, `api/api-token.txt`, `api/api_config.json`, and `Bridge/bin/bridge.config.json` private. Both API and Bridge bind to loopback.
-
-## Validation
-
-Python tests run with `python -m pytest -q`; GitHub Actions runs them on pushes and pull requests. The Add-in must be compiled and tested on the actual Windows/EPLAN 2022 installation. This repository cannot certify that EPLAN runtime test from a non-Windows environment.
+Keep `API_ACCESS.txt`, `api/api-token.txt`, `api/api_config.json` and `Bridge/bin/bridge.config.json` private.
