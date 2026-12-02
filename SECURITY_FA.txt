@@ -1,0 +1,12 @@
+امنیت برنامه imageToEplan
+
+- FastAPI فقط روی 127.0.0.1:8787 اجرا می‌شود.
+- Bridge فقط روی 127.0.0.1:8765 اجرا می‌شود.
+- Bridge فقط مسیرهای ثابت و مجاز Image-to-Project را ارائه می‌دهد.
+- مقدار executeActions در راه‌اندازی false است؛ Action دلخواه HTTP فعال نمی‌شود.
+- API و Bridge هر کدام Bearer token جداگانه دارند.
+- API_ACCESS.txt، api/api-token.txt، api/api_config.json و Bridge/bin/bridge.config.json محرمانه هستند.
+- عکس‌های نقشه و خروجی‌های .elk/.edb نباید به GitHub ارسال شوند؛ SEND_TO_GIT.bat این پسوندها را قبل از Push مسدود می‌کند.
+- پورت Bridge و EPLAN Remote Client را به LAN یا اینترنت منتشر نکن.
+- خروجی پروژه فقط در Documents\EPLAN_ImageToProject\Output ساخته می‌شود؛ پروژه منبع کاربر هدف Build نیست.
+- فعلاً مدل مهندسی باید بازبینی شود؛ تشخیص خودکار قابل اعتماد و سیم‌کشی native در این نسخه پیاده نشده است.
