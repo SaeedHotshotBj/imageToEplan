@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Image to EPLAN P8</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1422;--panel:#142238;--line:#30445f;--txt:#e8eff8;--muted:#a9bad0;--blue:#2176c7;--green:#176344;--amber:#5d471e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.8 Tahoma,"Segoe UI",sans-serif}
+main{max-width:1000px;margin:26px auto;padding:0 16px}.head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:18px}h1{font-size:23px;margin:0}.sub,.muted{color:var(--muted);font-size:12px}.status{border:1px solid var(--line);border-radius:20px;padding:4px 11px;font-size:12px}
+.notice{background:#332916;border:1px solid #735b2b;border-radius:12px;padding:12px 15px;color:#ffe0a2;margin:16px 0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:17px}.wide{grid-column:1/-1}h2{font-size:16px;margin:0 0 7px}
+label{display:block;color:#cad8e8;margin:10px 0 4px;font-size:12px}input,select{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:#0b1728;color:var(--txt)}
+button{border:1px solid #42678e;background:#1a3b61;color:white;border-radius:8px;padding:9px 13px;font:inherit;font-weight:bold;cursor:pointer;margin:4px 2px}button.primary{background:var(--blue)}button.good{background:var(--green)}button.warn{background:var(--amber)}button:disabled{opacity:.4;cursor:not-allowed}
+.row{display:flex;gap:7px;align-items:end;flex-wrap:wrap}.row>div{flex:1;min-width:190px}video{display:none;width:100%;max-height:300px;background:#000;border-radius:9px;margin-top:12px}#output{white-space:pre-wrap;direction:ltr;text-align:left;background:#091322;border:1px solid var(--line);padding:11px;border-radius:8px;min-height:44px;overflow-wrap:anywhere;font:12px/1.6 Consolas,monospace}
+#photos{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.photo{font-size:11px;background:#0d192a;border:1px solid var(--line);border-radius:7px;padding:5px 8px;max-width:180px;overflow-wrap:anywhere}
+textarea{width:100%;min-height:200px;background:#091322;color:#d9e8f7;direction:ltr;text-align:left;font:12px/1.5 Consolas,monospace;border:1px solid var(--line);border-radius:8px;padding:10px}
+@media(max-width:720px){.grid{grid-template-columns:1fr}.wide{grid-column:auto}.head{align-items:flex-start;flex-direction:column}}
+</style></head>
+<body><main>
+<header class="head"><div><h1>⚡ تبدیل تصویر نقشه برق به پروژه EPLAN P8</h1><div class="sub">Camera capture · Image upload · Reviewed model · Native ELK/EDB project</div></div><div id="status" class="status">سرویس محلی</div></header>
+<div class="notice"><b>محدودیت مهندسی مهم:</b> این صفحه عکس می‌گیرد و تصاویر را به API محلی می‌فرستد. تفسیر سمبل‌ها و نقشه باید به مدل JSON بازبینی‌شده تبدیل شود. Writer فعلی صفحات، سمبل، متن و خط گرافیکی می‌سازد؛ هنوز اتصال الکتریکی واقعی بین Pinها را تولید نمی‌کند. هیچ سیمی از روی شباهت پیکسلی حدس زده نمی‌شود.</div>
+<div class="card">
+<h2>اتصال به EPLAN</h2><div class="row"><div><label>توکن API (از API_ACCESS.txt)</label><input id="token" type="password" placeholder="Bearer token"></div><div><button id="connect" class="primary">اتصال و دریافت Templateها</button></div></div><div id="caps" class="muted">EPLAN P8 2022 و Bridge باید روی همین کامپیوتر اجرا باشند.</div>
+</div>
+<div class="grid" style="margin-top:14px">
+<section class="card">
+<h2>۱. عکس‌گرفتن یا بارگذاری</h2><label>نام پروژه</label><input id="project" value="Image_Rebuild" maxlength="64">
+<button id="start">روشن‌کردن دوربین</button><button id="snap" disabled>گرفتن عکس</button><button id="stop" disabled>خاموش‌کردن دوربین</button>
+<video id="video" playsinline autoplay></video><canvas id="canvas" hidden></canvas>
+<label>انتخاب عکس‌ها یا eplan.zip</label><input id="files" type="file" accept="image/*,.zip,.tif,.tiff,.bmp" multiple>
+<div id="photos" class="muted">هنوز فایلی انتخاب نشده.</div><button id="send" class="good" disabled>ارسال تصاویر و ساخت Job</button>
+</section>
+<section class="card">
+<h2>۲. مدل مهندسی</h2><label>Template واقعی EPLAN (.ept)</label><select id="template" disabled><option>ابتدا اتصال را برقرار کن</option></select>
+<p class="muted">بعد از ساخت Job قالب JSON صفحات را دریافت کن. سپس مدل کاملِ سمبل‌ها، متن‌ها و مختصات را پس از تحلیل و بازبینی در قالب وارد کن.</p>
+<button id="draft" disabled>ساخت قالب JSON</button><button id="saveDraft" disabled>دانلود قالب JSON</button>
+<label>بارگذاری JSON مهندسی تکمیل‌شده</label><input id="modelFile" type="file" accept=".json,application/json">
+<button id="uploadModel" disabled>ثبت مدل</button>
+<button id="prompt" disabled>کپی دستور تحلیل تصاویر</button>
+</section>
+<section class="card wide">
+<h2>۳. اعتبارسنجی و تولید فایل ELK</h2><div id="job" class="muted">هنوز Job ساخته نشده است.</div>
+<button id="validate" class="warn" disabled>اعتبارسنجی مدل و EPLAN</button><button id="build" class="good" disabled>ساخت پروژه در EPLAN</button><button id="bundle" disabled>دانلود بسته Job</button>
+<label>گزارش</label><div id="output">Ready.</div>
+</section></div></main>
+<script>
+(()=>{'use strict';
+const $=id=>document.getElementById(id);let token='',stream=null,files=[],job=null,model=null,valid=false,templateList=[];
+const root=location.origin;const out=x=>$('output').textContent=typeof x==='string'?x:JSON.stringify(x,null,2);
+const headers=x=>Object.assign({Authorization:'Bearer '+token},x||{});
+async function call(path,opt={}){const r=await fetch(root+path,{...opt,headers:headers(opt.headers)});const type=r.headers.get('content-type')||'';const data=type.includes('json')?await r.json():await r.text();if(!r.ok)throw Error(data.detail?JSON.stringify(data.detail):String(data));return data}
+async function run(fn){try{await fn()}catch(e){out('ERROR: '+e.message);}}
+function add(fs){for(const f of fs){if(files.length<150)files.push(f)}render()}
+function render(){ $('photos').replaceChildren();files.forEach(f=>{let e=document.createElement('span');e.className='photo';e.textContent=f.name;$('photos').append(e)});$('send').disabled=!token||!files.length}
+async function connect(){token=$('token').value.trim();if(token.length<40)throw Error('توکن را از API_ACCESS.txt وارد کن');let c=await call('/v1/eplan/capabilities');templateList=c.templates||[];$('template').replaceChildren();templateList.forEach(t=>{let o=document.createElement('option');o.value=t.path;o.textContent=t.name+' — '+t.path;$('template').append(o)});$('template').disabled=!templateList.length;$('caps').textContent='EPLAN '+(c.eplanVersion||'2022')+' / API '+(c.apiGeneration||'2.9')+'؛ تعداد Template: '+templateList.length;$('status').textContent='EPLAN متصل';$('send').disabled=!files.length;out(c)}
+async function start(){if(!navigator.mediaDevices?.getUserMedia)throw Error('مرورگر اجازه دوربین نمی‌دهد؛ از http://127.0.0.1:8787 استفاده کن');stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});$('video').srcObject=stream;$('video').style.display='block';$('start').disabled=true;$('snap').disabled=false;$('stop').disabled=false}
+function stop(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('video').srcObject=null;$('video').style.display='none';$('start').disabled=false;$('snap').disabled=true;$('stop').disabled=true}
+async function capture(){let v=$('video'),c=$('canvas');if(!v.videoWidth)throw Error('دوربین آماده نیست');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);let b=await new Promise(ok=>c.toBlob(ok,'image/jpeg',.92));if(!b)throw Error('ساخت عکس ناموفق');let n=files.filter(f=>/^photo_\d+\.jpg$/i.test(f.name)).length+1;add([new File([b],'photo_'+n+'.jpg',{type:'image/jpeg'})])}
+async function createJob(){let fd=new FormData();fd.append('project_name',$('project').value||'Image_Rebuild');files.forEach(f=>fd.append('files',f,f.name));let r=await call('/v1/jobs',{method:'POST',body:fd});job=await call('/v1/jobs/'+r.jobId);model=null;valid=false;$('job').textContent='Job: '+r.jobId+' | تصاویر: '+r.imageCount+' | '+r.status;$('draft').disabled=false;$('uploadModel').disabled=false;$('bundle').disabled=false;$('validate').disabled=true;$('build').disabled=true;out(r)}
+function draft(){if(!job)throw Error('ابتدا Job بساز');let path=$('template').value;if(!path)throw Error('Template انتخاب نشده');let nums=job.images.map((x,i)=>Number.isInteger(x.inferredPageNumber)?x.inferredPageNumber:i+1);let unique=new Set(nums);model={schemaVersion:'1.0',jobId:job.jobId,project:{name:$('project').value||'Image_Rebuild',templatePath:path},pages:job.images.map((x,i)=>({pageNumber:unique.size===nums.length?nums[i]:i+1,documentType:'Circuit',description:x.originalName,sourceFile:x.storedName,symbols:[],texts:[],graphicsLines:[],connections:[]}))};$('saveDraft').disabled=false;$('uploadModel').disabled=false;out('قالب اولیه ساخته شد؛ این قالب خالی است و هنوز نقشهٔ قابل‌ساخت نیست. مدل مهندسی واقعی باید تکمیل و بازبینی شود.');return model}
+function downloadJson(data,name){let a=document.createElement('a'),u=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.href=u;a.download=name;a.click();URL.revokeObjectURL(u)}
+async function saveModel(){if(!job)throw Error('Job نداریم');let f=$('modelFile').files[0];if(f)model=JSON.parse(await f.text());if(!model)throw Error('قالب بساز یا فایل JSON انتخاب کن');let r=await call('/v1/jobs/'+job.jobId+'/model',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(model)});$('validate').disabled=false;$('build').disabled=true;valid=false;out(r)}
+async function validate(){let r=await call('/v1/jobs/'+job.jobId+'/validate',{method:'POST'});valid=r.ok===true;$('build').disabled=!valid;out(r)}
+async function build(){if(!valid)throw Error('ابتدا اعتبارسنجی موفق لازم است');let r=await call('/v1/jobs/'+job.jobId+'/build',{method:'POST'});valid=false;$('build').disabled=true;if(r.projectLinkPath)$('job').textContent='ELK: '+r.projectLinkPath+' | EDB: '+(r.projectDatabasePath||'');out(r)}
+async function bundle(){let r=await fetch(root+'/v1/jobs/'+job.jobId+'/bundle',{headers:headers()});if(!r.ok)throw Error(await r.text());let a=document.createElement('a'),u=URL.createObjectURL(await r.blob());a.href=u;a.download=job.jobId+'_job_bundle.zip';a.click();URL.revokeObjectURL(u)}
+function copyPrompt(){if(!job)throw Error('ابتدا Job بساز');let names=job.images.map(x=>x.originalName).join('\n');let s='تصاویر پیوست‌شده صفحات نقشه برق برای بازسازی در EPLAN P8 2022 هستند. مدل JSON کامل مطابق api/samples/model.schema.json تولید کن.\nنام پروژه: '+$('project').value+'\nTemplate: '+$('template').value+'\nتصاویر به ترتیب:\n'+names+'\nقواعد: هیچ تگ یا سمبل ناخوانا را حدس نزن؛ موارد نامطمئن verified=false باشند؛ شناسه و variant سمبل باید در کتابخانه EPLAN قابل تأیید باشد؛ مختصات mm و نسبت به مبدأ صفحه باشند؛ connections را خالی بگذار چون Writer فعلی اتصال native نمی‌سازد؛ فقط JSON برگردان. خود تصاویر را هم در گفتگوی ChatGPT ضمیمه کن.';navigator.clipboard?.writeText(s).then(()=>out('دستور کپی شد؛ تصاویر را نیز ضمیمه کن')).catch(()=>out(s));}
+$('connect').onclick=()=>run(connect);$('start').onclick=()=>run(start);$('stop').onclick=stop;$('snap').onclick=()=>run(capture);$('files').onchange=e=>add([...e.target.files]);$('send').onclick=()=>run(createJob);$('draft').onclick=()=>run(async()=>draft());$('saveDraft').onclick=()=>run(async()=>{if(!model)draft();downloadJson(model,(model.project.name||'EPLAN')+'.json')});$('modelFile').onchange=()=>{$('uploadModel').disabled=!job||!$('modelFile').files.length};$('uploadModel').onclick=()=>run(saveModel);$('prompt').onclick=()=>run(async()=>copyPrompt());$('validate').onclick=()=>run(validate);$('build').onclick=()=>run(build);$('bundle').onclick=()=>run(bundle);window.addEventListener('beforeunload',stop);fetch('/health').then(r=>r.json()).then(x=>{$('status').textContent=x.ok?'سرویس محلی آماده':'سرویس در دسترس نیست'}).catch(()=>{$('status').textContent='سرویس در دسترس نیست'});
+})();
+</script></body></html>
