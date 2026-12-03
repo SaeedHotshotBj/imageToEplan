@@ -135,9 +135,26 @@ function Start-EplanAsRemoteServer([string]$EplanBin) {
             throw 'EplanRemoteClient.StartEplan returned no server information.'
         }
 
+        # EPLAN assigns the actual remoting port and returns it in EplanServerData.
+        # Do not assume the default port: use the ServerPort returned by this exact
+        # StartEplan call so Bridge probes and Connects to the correct server.
+        $portProperty = $serverInfo.GetType().GetProperty('ServerPort')
+        if ($null -eq $portProperty) {
+            throw 'EplanServerData.ServerPort was not found in the installed EPLAN API.'
+        }
+        $serverPort = [int]$portProperty.GetValue($serverInfo, $null)
+        if ($serverPort -lt 1 -or $serverPort -gt 65535) {
+            throw "EplanRemoteClient.StartEplan returned an invalid remoting port: $serverPort"
+        }
+
         # Keep the starter client alive for the lifetime of this launcher process.
         $script:EplanStarterClient = $client
-        return [string]$selected.EplanPath
+        return [pscustomobject]@{
+            EplanPath = [string]$selected.EplanPath
+            ServerPort = $serverPort
+            ServerName = [string]$serverInfo.ServerName
+            ProcessId = [int]$serverInfo.EplanProcessID
+        }
     }
     catch {
         $root = $_.Exception.GetBaseException()
@@ -252,7 +269,14 @@ try {
         throw "EPLAN is already open from '$eplanBin', but its Remote Client server is not listening on port $eplanPort. Save your work, close every EPLAN window completely, then run RUN.bat again. The launcher must start EPLAN through EplanRemoteClient.StartEplan; it will not kill or restart an active EPLAN session automatically."
     }
     if ($eplanProcesses.Count -eq 0 -and !$remotePortOpen) {
-        $startedEplanPath = Start-EplanAsRemoteServer $eplanBin
+        $startedServer = Start-EplanAsRemoteServer $eplanBin
+        $eplanPort = [int]$startedServer.ServerPort
+        if ($eplanPort -lt 1 -or $eplanPort -gt 65535) {
+            throw "EPLAN Remote Client returned an invalid server port: $eplanPort"
+        }
+        $bridgeCfg.eplanPort = $eplanPort
+        Write-Host "EPLAN Remote Client assigned port $eplanPort (server: $($startedServer.ServerName), process: $($startedServer.ProcessId))." -ForegroundColor Green
+
         $startupDeadline = (Get-Date).AddSeconds(180)
         do {
             Start-Sleep -Seconds 2
@@ -261,7 +285,7 @@ try {
             if ($remotePortOpen) { break }
         } while ((Get-Date) -lt $startupDeadline)
         if (!$remotePortOpen) {
-            throw "EPLAN was started through Remote Client API from '$startedEplanPath', but port $eplanPort did not become available within 180 seconds. Inspect EPLAN startup dialogs and RUN-ALL.log."
+            throw "EPLAN was started through Remote Client API from '$($startedServer.EplanPath)' and returned port $eplanPort, but that port did not become available within 180 seconds. Inspect EPLAN startup dialogs and RUN-ALL.log."
         }
     }
     if ($remotePortOpen) {
@@ -301,7 +325,8 @@ try {
     do {
         $status = Invoke-Bridge 'GET' '/eplan/status' $null 10
         if ($status.eplanPortListening -eq $true) { break }
-        Write-Host "Waiting for EPLAN Remote Client on port $eplanPort..." -ForegroundColor Yellow
+        Write-Host "Waiting for EPLAN Remote Client on port $eplanPort... (EPLAN processes: $($status.eplanProcessCount))" -ForegroundColor Yellow
+        if ($status.hint) { Write-Host ([string]$status.hint) -ForegroundColor DarkYellow }
         Start-Sleep -Seconds 3
     } while ((Get-Date) -lt $statusDeadline)
     if ($status.eplanPortListening -ne $true) { throw "EPLAN Remote Client is not listening on port $eplanPort. Confirm EPLAN startup completed and Remote Client/Remoting is enabled (not /NoRemoting)." }
