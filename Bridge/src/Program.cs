@@ -28,7 +28,7 @@ namespace Eplan2022Bridge
         private static string _imageProjectAddinPath;
         private static string _token;
         private static int _listenPort = 8765;
-        private static int _eplanPort = 49155;
+        private static int _eplanPort = 49152;
         private static object _eplanClient;
         private static Type _eplanClientType;
         private static bool _connected;
@@ -84,7 +84,7 @@ namespace Eplan2022Bridge
             _imageProjectAddinPath = ReadString(cfg, "imageProjectAddinPath", "");
             _token = ReadString(cfg, "token", "");
             _listenPort = ReadInt(cfg, "listenPort", 8765);
-            _eplanPort = ReadInt(cfg, "eplanPort", 49155);
+            _eplanPort = ReadInt(cfg, "eplanPort", 49152);
             object legacyActionToggle;
             bool legacyEnabled;
             if (cfg.TryGetValue("executeActions", out legacyActionToggle) &&
