@@ -16,12 +16,24 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r api/requirements-dev.txt
-      - name: Parse PowerShell startup script
+      - name: Parse PowerShell startup and restore scripts
         shell: pwsh
         run: |
           $tokens = $null
           $errors = $null
           [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'Run-All.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Format-List; exit 1 }
+
+          $restoreLine = Get-Content (Join-Path $PWD 'RESTORE_SOURCE.bat') | Where-Object { $_ -like 'powershell.exe *-Command *' } | Select-Object -First 1
+          if (!$restoreLine) { throw 'RESTORE_SOURCE.bat does not contain its PowerShell restore command.' }
+          $commandMarker = '-Command "'
+          $commandStart = $restoreLine.IndexOf($commandMarker, [StringComparison]::Ordinal)
+          if ($commandStart -lt 0 -or !$restoreLine.EndsWith('"')) { throw 'Could not extract the PowerShell command from RESTORE_SOURCE.bat.' }
+          $restoreCommand = $restoreLine.Substring($commandStart + $commandMarker.Length)
+          $restoreCommand = $restoreCommand.Substring(0, $restoreCommand.Length - 1)
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseInput($restoreCommand, [ref]$tokens, [ref]$errors) | Out-Null
           if ($errors.Count -gt 0) { $errors | Format-List; exit 1 }
       - name: Run tests
         run: python -m pytest -q
