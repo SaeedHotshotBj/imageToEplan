@@ -101,10 +101,10 @@ function Get-ActiveEplanRemoteServer([string]$EplanBin) {
         if ($null -eq $getActive) {
             throw 'EplanRemoteClient.GetActiveEplanServersOnLocalMachine was not found.'
         }
-        $args = New-Object object[] 1
-        $args[0] = $null
-        [void]$getActive.Invoke($client, $args)
-        $servers = $args[0]
+        $invokeArgs = New-Object object[] 1
+        $invokeArgs[0] = $null
+        [void]$getActive.Invoke($client, $invokeArgs)
+        $servers = $invokeArgs[0]
 
         $expectedBin = [IO.Path]::GetFullPath($EplanBin).TrimEnd('\\')
         $matches = @()
