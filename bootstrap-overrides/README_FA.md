@@ -14,7 +14,7 @@
 - Python 3.11 یا جدیدتر به همراه Python Launcher یعنی `py.exe`
 - Git برای کلون و همگام‌سازی مخزن
 - .NET Framework 4.x C# Compiler (`csc.exe`) و DLLهای API مربوط به EPLAN 2022
-- اینترنت برای نصب اولیه بسته‌های Python از `api/requirements.txt`
+- اینترنت برای نصب اولیه بسته‌های Python از `api/requirements.txt`؛ راه‌انداز در صورت Timeout، دو آینهٔ جایگزین را هم امتحان می‌کند.
 
 ## نصب و اجرای یک‌دکمه‌ای
 
