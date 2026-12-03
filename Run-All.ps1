@@ -323,7 +323,7 @@ try {
         throw "Another EPLAN installation is already running. This package selected '$eplanBin' but found: $runningPaths. Close the other EPLAN instance or select its matching API Bin folder. The launcher will not connect to an ambiguous EPLAN process."
     }
     # Query EPLAN's own registry-backed Remote Client inventory first. The active
-    # server port can differ from the default 49155, so never infer it from a guess.
+    # server port can be auto-selected from EPLAN's supported range, so never infer it from a guess.
     $activeRemoteServer = $null
     if ($eplanProcesses.Count -gt 0) {
         # Only query EPLAN's registry-backed Remote Client inventory when the
