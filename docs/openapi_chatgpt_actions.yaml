@@ -1,0 +1,178 @@
+openapi: 3.1.0
+info:
+  title: EPLAN Image-to-Project API
+  version: 0.1.0
+  description: >-
+    Authenticated API for uploading drawing scans, storing a reviewed engineering model,
+    validating it with EPLAN 2022, and creating a new native EPLAN project. It does not infer
+    electrical connectivity from raster lines; the engineering model must be reviewed.
+servers:
+  - url: https://REPLACE-WITH-YOUR-AUTHENTICATED-HTTPS-TUNNEL
+security:
+  - BearerAuth: []
+paths:
+  /health:
+    get:
+      operationId: getLocalApiHealth
+      security: []
+      summary: Check API health
+      responses:
+        '200':
+          description: API is running
+  /v1/eplan/capabilities:
+    get:
+      operationId: getEplanCapabilities
+      summary: Get EPLAN version, supported object types and installed project templates
+      responses:
+        '200':
+          description: EPLAN capability report
+  /v1/jobs:
+    post:
+      operationId: createImageJob
+      summary: Upload one batch of electrical drawing images
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [files]
+              properties:
+                project_name:
+                  type: string
+                files:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+      responses:
+        '200':
+          description: Job created and source images stored
+  /v1/jobs/from-model:
+    post:
+      operationId: createJobFromEngineeringModel
+      summary: Create an EPLAN reconstruction job from a reviewed model prepared by ChatGPT vision
+      description: Source image filenames may be recorded in sourceManifest, but this endpoint does not upload image bytes. The engineering model must be reviewed and explicitly verified.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model]
+              properties:
+                project_name: { type: string }
+                sourceManifest:
+                  type: array
+                  items: { type: string }
+                model:
+                  type: object
+                  required: [schemaVersion, project, pages]
+      responses:
+        '200':
+          description: Job created from the submitted engineering model
+  /v1/jobs/{job_id}:
+    get:
+      operationId: getImageJob
+      summary: Get job metadata and processing state
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Job metadata
+  /v1/jobs/{job_id}/model:
+    put:
+      operationId: submitEngineeringModel
+      summary: Submit the reviewed electrical engineering model for a job
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [schemaVersion, project, pages]
+              properties:
+                schemaVersion: { const: '1.0' }
+                project: { type: object }
+                pages: { type: array }
+      responses:
+        '200':
+          description: Engineering model stored
+    get:
+      operationId: getEngineeringModel
+      summary: Read back the submitted engineering model
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Engineering model JSON
+  /v1/jobs/{job_id}/validate:
+    post:
+      operationId: validateEngineeringModelInEplan
+      summary: Validate the engineering model locally and inside EPLAN without creating a project
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: API and EPLAN validation report
+  /v1/jobs/{job_id}/build:
+    post:
+      operationId: buildNativeEplanProject
+      summary: Create a new EPLAN project after successful validation
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Created project .elk and .edb paths, page and object counts
+  /v1/jobs/{job_id}/result:
+    get:
+      operationId: getEplanBuildResult
+      summary: Get the EPLAN project build result
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Build result report
+  /v1/jobs/{job_id}/bundle:
+    get:
+      operationId: downloadImageJobBundle
+      summary: Download the original scans, submitted model, validation and result reports
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Job archive
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: API token

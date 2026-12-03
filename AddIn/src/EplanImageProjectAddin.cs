@@ -1,0 +1,443 @@
+// EPLAN Electric P8 2022 / API generation 2.9
+// Generic Image-to-Project writer. This add-in consumes a reviewed engineering model,
+// never OCRs images and never invents electrical connectivity.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+using Eplan.EplApi.ApplicationFramework;
+using Eplan.EplApi.Base;
+using Eplan.EplApi.DataModel;
+using Eplan.EplApi.DataModel.Graphics;
+using Eplan.EplApi.DataModel.MasterData;
+
+public sealed class ImageProjectAddInModule : IEplAddIn
+{
+    public bool OnRegister(ref bool bLoadOnStart) { bLoadOnStart = true; return true; }
+    public bool OnUnregister() { return true; }
+    public bool OnInit() { return true; }
+    public bool OnInitGui() { return true; }
+    public bool OnExit() { return true; }
+}
+
+public sealed class ImageProjectCapabilitiesAction : IEplAction
+{
+    public bool OnRegister(ref string Name, ref int Ordinal) { Name = "EplanImageProjectCapabilities"; Ordinal = 70; return true; }
+    public void GetActionProperties(ref ActionProperties actionProperties) { }
+    public bool Execute(ActionCallingContext context) { return ImageProjectWorkflow.WriteCapabilities(); }
+}
+
+public sealed class ImageProjectValidateAction : IEplAction
+{
+    public bool OnRegister(ref string Name, ref int Ordinal) { Name = "EplanImageProjectValidate"; Ordinal = 71; return true; }
+    public void GetActionProperties(ref ActionProperties actionProperties) { }
+    public bool Execute(ActionCallingContext context) { return ImageProjectWorkflow.ValidateCurrentJob(); }
+}
+
+public sealed class ImageProjectBuildAction : IEplAction
+{
+    public bool OnRegister(ref string Name, ref int Ordinal) { Name = "EplanImageProjectBuild"; Ordinal = 72; return true; }
+    public void GetActionProperties(ref ActionProperties actionProperties) { }
+    public bool Execute(ActionCallingContext context) { return ImageProjectWorkflow.BuildCurrentJob(); }
+}
+
+internal static class ImageProjectWorkflow
+{
+    private static readonly JavaScriptSerializer Json = CreateJsonSerializer();
+    private static JavaScriptSerializer CreateJsonSerializer()
+    {
+        JavaScriptSerializer serializer = new JavaScriptSerializer();
+        serializer.MaxJsonLength = 50 * 1024 * 1024;
+        serializer.RecursionLimit = 256;
+        return serializer;
+    }
+    private const string RootName = "EPLAN_ImageToProject";
+    private static string Root { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), RootName); } }
+    private static string CurrentJobFile { get { return Path.Combine(Root, "current-job.txt"); } }
+
+    public static bool WriteCapabilities()
+    {
+        string outFile = Path.Combine(Root, "capabilities.json");
+        try
+        {
+            Directory.CreateDirectory(Root);
+            ProjectManager pm = new ProjectManager();
+            string templatesDir = pm.Paths.Templates ?? "";
+            List<Dictionary<string, object>> templates = new List<Dictionary<string, object>>();
+            if (Directory.Exists(templatesDir))
+            {
+                foreach (string file in Directory.GetFiles(templatesDir, "*.ept", SearchOption.TopDirectoryOnly))
+                    templates.Add(new Dictionary<string, object> { { "name", Path.GetFileNameWithoutExtension(file) }, { "path", Path.GetFullPath(file) }, { "extension", ".ept" } });
+            }
+            Dictionary<string, object> result = new Dictionary<string, object> {
+                { "ok", true }, { "apiGeneration", "2.9" }, { "eplanVersion", "2022" },
+                { "templatesDirectory", templatesDir }, { "templates", templates },
+                { "supportedPageTypes", new string[] { "Circuit" } },
+                { "supportedNativeObjects", new string[] { "SymbolReference/Function", "Text", "GraphicLine" } },
+                { "electricalConnections", false },
+                { "notes", new string[] { "Only verified model objects are written.", "Graphic lines are not electrical connections.", "Connection generation is intentionally disabled until verified pin-to-pin topology is supplied and tested." } }
+            };
+            WriteJson(outFile, result);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            WriteJsonSafe(outFile, Failure("capabilities", ex));
+            return false;
+        }
+    }
+
+    public static bool ValidateCurrentJob()
+    {
+        string jobDir = "";
+        string outFile = "";
+        try
+        {
+            jobDir = GetCurrentJobDirectory();
+            outFile = Path.Combine(jobDir, "validation.json");
+            Dictionary<string, object> model = ReadModel(jobDir);
+            List<string> errors = ValidateModel(model, jobDir, true);
+            Dictionary<string, object> report = new Dictionary<string, object> {
+                { "ok", errors.Count == 0 }, { "stage", "eplan_validation" },
+                { "errors", errors }, { "pageCount", AsList(Get(model, "pages")).Count },
+                { "projectName", GetString(Get(Get(model, "project"), "name")) },
+                { "templatePath", GetString(Get(Get(model, "project"), "templatePath")) },
+                { "eplanVersion", "2022" }, { "apiGeneration", "2.9" },
+                { "message", errors.Count == 0 ? "EPLAN-side model validation passed. No project has been created." : "EPLAN-side validation failed. No project has been created." }
+            };
+            WriteJson(outFile, report);
+            return errors.Count == 0;
+        }
+        catch (Exception ex)
+        {
+            if (String.IsNullOrEmpty(outFile)) outFile = Path.Combine(Root, "validation-error.json");
+            WriteJsonSafe(outFile, Failure("eplan_validation_exception", ex));
+            return false;
+        }
+    }
+
+    public static bool BuildCurrentJob()
+    {
+        string jobDir = "";
+        string outFile = "";
+        Project createdProject = null;
+        int pagesCreated = 0;
+        int symbolsCreated = 0;
+        int textsCreated = 0;
+        int graphicLinesCreated = 0;
+        try
+        {
+            jobDir = GetCurrentJobDirectory();
+            outFile = Path.Combine(jobDir, "result.json");
+            Dictionary<string, object> model = ReadModel(jobDir);
+            List<string> errors = ValidateModel(model, jobDir, true);
+            if (errors.Count > 0) throw new InvalidOperationException("The EPLAN-side validation did not pass: " + String.Join(" | ", errors.ToArray()));
+
+            Dictionary<string, object> projectSpec = Get(model, "project") as Dictionary<string, object>;
+            string projectName = SafeProjectName(GetString(Get(projectSpec, "name")));
+            string templatePath = GetString(Get(projectSpec, "templatePath"));
+            string outputRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), RootName, "Output");
+            Directory.CreateDirectory(outputRoot);
+            string projectFolder = Path.Combine(outputRoot, projectName);
+            Directory.CreateDirectory(projectFolder);
+            string linkPath = Path.Combine(projectFolder, projectName + ".elk");
+            if (File.Exists(linkPath) || Directory.Exists(Path.Combine(projectFolder, projectName + ".edb")))
+                throw new IOException("The target EPLAN project already exists. Choose a different project.name; existing data will not be overwritten.");
+
+            ProjectManager manager = new ProjectManager();
+            createdProject = manager.CreateProject(linkPath, templatePath);
+            if (createdProject == null) throw new InvalidOperationException("ProjectManager.CreateProject returned null.");
+            if (createdProject.IsReadOnly) throw new InvalidOperationException("EPLAN created the project in read-only mode; build stopped.");
+
+            List<object> pages = AsList(Get(model, "pages"));
+            pages.Sort(delegate(object a, object b) { return GetInt(Get(a, "pageNumber")).CompareTo(GetInt(Get(b, "pageNumber"))); });
+            foreach (object pageObj in pages)
+            {
+                Dictionary<string, object> pageSpec = pageObj as Dictionary<string, object>;
+                PagePropertyList pageProps = new PagePropertyList();
+                pageProps[Properties.Page.PAGE_COUNTER] = GetInt(Get(pageSpec, "pageNumber"));
+                Page page = new Page();
+                page.Create(createdProject, DocumentTypeManager.DocumentType.Circuit, pageProps);
+                string description = GetString(Get(pageSpec, "description"));
+                if (!String.IsNullOrWhiteSpace(description))
+                {
+                    MultiLangString pageDescription = new MultiLangString();
+                    pageDescription.AddString(ISOCode.Language.L_en_US, description);
+                    page.Properties.PAGE_NOMINATIOMN = pageDescription;
+                }
+                pagesCreated++;
+
+                List<object> symbols = AsList(Get(pageSpec, "symbols"));
+                foreach (object symbolObj in symbols)
+                {
+                    Dictionary<string, object> symbolSpec = symbolObj as Dictionary<string, object>;
+                    string libraryName = GetString(Get(symbolSpec, "library"));
+                    string symbolName = GetString(Get(symbolSpec, "symbol"));
+                    int variantNo = GetInt(Get(symbolSpec, "variant"));
+                    SymbolLibrary library = new SymbolLibrary(createdProject, libraryName);
+                    Symbol symbol = new Symbol(library, symbolName);
+                    SymbolVariant variant = new SymbolVariant();
+                    variant.Initialize(symbol, variantNo);
+                    Function function = new Function();
+                    function.Create(page, variant);
+                    function.Name = GetString(Get(symbolSpec, "deviceTag"));
+                    string visibleName = GetString(Get(symbolSpec, "visibleName"));
+                    if (!String.IsNullOrWhiteSpace(visibleName)) function.VisibleName = visibleName;
+                    function.Location = new PointD(GetDouble(Get(symbolSpec, "xMm")), GetDouble(Get(symbolSpec, "yMm")));
+                    symbolsCreated++;
+                }
+
+                foreach (object textObj in AsList(Get(pageSpec, "texts")))
+                {
+                    Dictionary<string, object> textSpec = textObj as Dictionary<string, object>;
+                    Text text = new Text();
+                    text.Create(page, GetString(Get(textSpec, "text")), GetDouble(Get(textSpec, "heightMm")));
+                    text.Location = new PointD(GetDouble(Get(textSpec, "xMm")), GetDouble(Get(textSpec, "yMm")));
+                    textsCreated++;
+                }
+
+                foreach (object lineObj in AsList(Get(pageSpec, "graphicsLines")))
+                {
+                    Dictionary<string, object> lineSpec = lineObj as Dictionary<string, object>;
+                    List<object> points = AsList(Get(lineSpec, "points"));
+                    for (int i = 0; i < points.Count - 1; i++)
+                    {
+                        Dictionary<string, object> p1 = points[i] as Dictionary<string, object>;
+                        Dictionary<string, object> p2 = points[i + 1] as Dictionary<string, object>;
+                        Line line = new Line();
+                        line.Create(page, new PointD(GetDouble(Get(p1, "xMm")), GetDouble(Get(p1, "yMm"))),
+                            new PointD(GetDouble(Get(p2, "xMm")), GetDouble(Get(p2, "yMm"))));
+                        graphicLinesCreated++;
+                    }
+                }
+            }
+
+            bool saveOk = new CommandLineInterpreter().Execute("save");
+            if (!saveOk) throw new InvalidOperationException("EPLAN Save action returned false after model objects were created. Inspect the newly created output project before retrying.");
+
+            // Do not report a successful build just because the API action returned true.
+            // EPLAN projects consist of the .elk link file and its .edb project database directory.
+            string databasePath = createdProject.ProjectDirectoryPath ?? Path.Combine(projectFolder, projectName + ".edb");
+            DateTime artifactDeadline = DateTime.UtcNow.AddSeconds(20);
+            while (DateTime.UtcNow < artifactDeadline &&
+                   (!File.Exists(linkPath) || new FileInfo(linkPath).Length <= 0 || !Directory.Exists(databasePath)))
+                System.Threading.Thread.Sleep(200);
+            if (!File.Exists(linkPath) || new FileInfo(linkPath).Length <= 0)
+                throw new IOException("EPLAN did not produce a non-empty .elk project link file at: " + linkPath);
+            if (!Directory.Exists(databasePath))
+                throw new IOException("EPLAN did not produce the .edb project database directory at: " + databasePath);
+
+            Dictionary<string, object> success = new Dictionary<string, object> {
+                { "ok", true }, { "stage", "build_complete" },
+                { "projectName", createdProject.ProjectName ?? projectName },
+                { "projectLinkPath", linkPath }, { "projectDatabasePath", databasePath },
+                { "pagesCreated", pagesCreated }, { "nativeSymbolsCreated", symbolsCreated },
+                { "textObjectsCreated", textsCreated }, { "graphicalLineSegmentsCreated", graphicLinesCreated },
+                { "electricalConnectionsCreated", 0 }, { "electricalConnectionsNote", "No electrical connections were inferred or written in this version." },
+                { "saved", true }, { "message", "New EPLAN project created from the selected template and saved. Review the project in EPLAN before production use." }
+            };
+            WriteJson(outFile, success);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Dictionary<string, object> fail = Failure("build_failed", ex);
+            fail["partialProjectMayExist"] = createdProject != null;
+            fail["pagesCreatedBeforeFailure"] = pagesCreated;
+            fail["nativeSymbolsCreatedBeforeFailure"] = symbolsCreated;
+            fail["textObjectsCreatedBeforeFailure"] = textsCreated;
+            fail["graphicalLineSegmentsCreatedBeforeFailure"] = graphicLinesCreated;
+            fail["instruction"] = createdProject != null ? "A partial NEW output project may exist. Inspect or remove it in EPLAN before retrying. Source projects were not targeted." : "No output project was created.";
+            WriteJsonSafe(outFile, fail);
+            return false;
+        }
+    }
+
+    private static List<string> ValidateModel(Dictionary<string, object> model, string jobDir, bool verifyTemplate)
+    {
+        List<string> errors = new List<string>();
+        if (model == null) { errors.Add("model must be a JSON object"); return errors; }
+        if (GetString(Get(model, "schemaVersion")) != "1.0") errors.Add("schemaVersion must be 1.0");
+        Dictionary<string, object> project = Get(model, "project") as Dictionary<string, object>;
+        if (project == null) errors.Add("project object is required");
+        else
+        {
+            string name = GetString(Get(project, "name"));
+            if (String.IsNullOrWhiteSpace(name) || name != name.Trim() || !Regex.IsMatch(name, "^[A-Za-z0-9 _-]{1,64}$")) errors.Add("project.name must be 1-64 safe characters without leading or trailing spaces");
+            string template = GetString(Get(project, "templatePath"));
+            if (String.IsNullOrWhiteSpace(template) || !Path.IsPathRooted(template) || !File.Exists(template)) errors.Add("project.templatePath must point to an existing EPLAN template file");
+            else if (!String.Equals(Path.GetExtension(template), ".ept", StringComparison.OrdinalIgnoreCase)) errors.Add("EPLAN 2022 template must be an .ept file in this initial writer");
+        }
+        List<object> pages = AsList(Get(model, "pages"));
+        if (pages.Count == 0 || pages.Count > 200) errors.Add("pages must contain between 1 and 200 pages");
+        HashSet<int> pageNumbers = new HashSet<int>();
+        foreach (object pageObj in pages)
+        {
+            Dictionary<string, object> page = pageObj as Dictionary<string, object>;
+            if (page == null) { errors.Add("Each page must be an object"); continue; }
+            object rawPageNumber = Get(page, "pageNumber");
+            int number = GetInt(rawPageNumber);
+            if (!IsInteger(rawPageNumber) || number < 1 || number > 9999 || !pageNumbers.Add(number)) errors.Add("pageNumber must be an integer, unique and between 1 and 9999");
+            if (GetString(Get(page, "documentType")) != "Circuit") errors.Add("Only Circuit page type is supported by this writer");
+            foreach (string arrayName in new string[] { "symbols", "texts", "graphicsLines", "connections" })
+            {
+                object rawArray = Get(page, arrayName);
+                if (rawArray != null && !IsJsonArray(rawArray)) errors.Add(arrayName + " must be an array on page " + number);
+                if (AsList(rawArray).Count > 5000) errors.Add(arrayName + " exceeds 5000 entries on page " + number);
+            }
+            foreach (object symbolObj in AsList(Get(page, "symbols")))
+            {
+                Dictionary<string, object> symbol = symbolObj as Dictionary<string, object>;
+                if (symbol == null) { errors.Add("Invalid symbol entry on page " + number); continue; }
+                if (!IsTrue(Get(symbol, "verified"))) errors.Add("Symbol " + GetString(Get(symbol, "deviceTag")) + " is not verified");
+                object rawConfidence = Get(symbol, "confidence");
+                double confidence = GetDouble(rawConfidence);
+                if (!IsNumber(rawConfidence) || Double.IsNaN(confidence) || Double.IsInfinity(confidence) || confidence < 0.90 || confidence > 1.0)
+                    errors.Add("Symbol confidence must be a numeric value from 0.90 to 1.00: " + GetString(Get(symbol, "deviceTag")));
+                string libraryName = GetString(Get(symbol, "library"));
+                string symbolName = GetString(Get(symbol, "symbol"));
+                string deviceTag = GetString(Get(symbol, "deviceTag"));
+                string visibleName = GetString(Get(symbol, "visibleName"));
+                if (String.IsNullOrWhiteSpace(libraryName) || libraryName.Length > 255 || String.IsNullOrWhiteSpace(symbolName) || symbolName.Length > 255 || String.IsNullOrWhiteSpace(deviceTag) || deviceTag.Length > 255) errors.Add("Symbol requires library, symbol and deviceTag as non-empty strings up to 255 characters");
+                if (visibleName.Length > 255) errors.Add("Symbol visibleName exceeds 255 characters");
+                object rawVariant = Get(symbol, "variant");
+                if (rawVariant != null && (!IsInteger(rawVariant) || GetInt(rawVariant) < 0 || GetInt(rawVariant) > 999)) errors.Add("Symbol variant must be an integer from 0 to 999");
+                if (!ValidCoordinate(Get(symbol, "xMm")) || !ValidCoordinate(Get(symbol, "yMm"))) errors.Add("Symbol coordinates must be numeric, finite and within +/- 10000 mm");
+            }
+            foreach (object textObj in AsList(Get(page, "texts")))
+            {
+                Dictionary<string, object> text = textObj as Dictionary<string, object>;
+                if (text == null) { errors.Add("Invalid text entry on page " + number); continue; }
+                if (!IsTrue(Get(text, "verified"))) errors.Add("Text item is not verified on page " + number);
+                string textValue = GetString(Get(text, "text"));
+                if (String.IsNullOrWhiteSpace(textValue) || textValue.Length > 4096) errors.Add("Text item must contain 1-4096 characters on page " + number);
+                object rawHeight = Get(text, "heightMm");
+                double textHeight = GetDouble(rawHeight);
+                if (!IsNumber(rawHeight) || Double.IsNaN(textHeight) || Double.IsInfinity(textHeight) || textHeight <= 0 || textHeight > 50) errors.Add("Text height must be numeric, > 0 and <= 50 mm");
+                if (!ValidCoordinate(Get(text, "xMm")) || !ValidCoordinate(Get(text, "yMm"))) errors.Add("Text coordinates must be finite and within +/- 10000 mm");
+            }
+            if (AsList(Get(page, "connections")).Count > 0)
+                errors.Add("Electrical connections are reserved but not implemented by this writer. The build will not replace them with graphic lines.");
+            List<object> pageSymbols = AsList(Get(page, "symbols"));
+            List<object> pageTexts = AsList(Get(page, "texts"));
+            List<object> pageLines = AsList(Get(page, "graphicsLines"));
+            foreach (object lineObj in pageLines)
+            {
+                Dictionary<string, object> line = lineObj as Dictionary<string, object>;
+                if (line == null) { errors.Add("Invalid graphics line on page " + number); continue; }
+                if (!IsTrue(Get(line, "verified"))) errors.Add("Graphical line item is not verified on page " + number);
+                List<object> points = AsList(Get(line, "points"));
+                if (points.Count < 2) errors.Add("Graphic line needs at least two points on page " + number);
+                if (points.Count > 1000) errors.Add("Graphic line cannot contain more than 1000 points on page " + number);
+                foreach (object point in points)
+                {
+                    Dictionary<string, object> p = point as Dictionary<string, object>;
+                    if (p == null || !ValidCoordinate(Get(p, "xMm")) || !ValidCoordinate(Get(p, "yMm"))) errors.Add("Invalid graphic line point on page " + number);
+                }
+            }
+            if (pageSymbols.Count + pageTexts.Count + pageLines.Count == 0)
+                errors.Add("Page " + number + " has no analyzed drawing objects; an empty draft cannot be built as a schematic.");
+        }
+        return errors;
+    }
+
+    private static Dictionary<string, object> ReadModel(string jobDir)
+    {
+        string file = Path.Combine(jobDir, "model.json");
+        if (!File.Exists(file)) throw new FileNotFoundException("model.json not found for this job", file);
+        Dictionary<string, object> model = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(file, Encoding.UTF8));
+        if (model == null) throw new InvalidDataException("model.json is not a JSON object");
+        return model;
+    }
+
+    private static string GetCurrentJobDirectory()
+    {
+        if (!File.Exists(CurrentJobFile)) throw new FileNotFoundException("current-job.txt was not set by the local Bridge");
+        string id = File.ReadAllText(CurrentJobFile, Encoding.UTF8).Trim();
+        Guid guid;
+        if (!Guid.TryParse(id, out guid)) throw new InvalidDataException("current-job.txt does not contain a valid GUID");
+        string jobsRoot = Path.GetFullPath(Path.Combine(Root, "jobs"));
+        string jobDir = Path.GetFullPath(Path.Combine(jobsRoot, guid.ToString("D")));
+        if (!jobDir.StartsWith(jobsRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Invalid job path");
+        if (!Directory.Exists(jobDir)) throw new DirectoryNotFoundException("Job directory not found: " + jobDir);
+        return jobDir;
+    }
+
+    private static Dictionary<string, object> Failure(string stage, Exception ex)
+    {
+        return new Dictionary<string, object> { { "ok", false }, { "stage", stage }, { "error", ex.GetType().FullName + ": " + ex.Message }, { "detail", ex.ToString() } };
+    }
+    private static void WriteJson(string path, object value)
+    {
+        string directory = Path.GetDirectoryName(path);
+        Directory.CreateDirectory(directory);
+        string temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(temporary, Json.Serialize(value), new UTF8Encoding(false));
+            if (File.Exists(path))
+            {
+                try { File.Replace(temporary, path, null); }
+                catch
+                {
+                    File.Delete(path);
+                    File.Move(temporary, path);
+                }
+            }
+            else File.Move(temporary, path);
+        }
+        finally
+        {
+            try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+        }
+    }
+    private static void WriteJsonSafe(string path, object value) { try { WriteJson(path, value); } catch { } }
+    private static object Get(object obj, string key)
+    {
+        Dictionary<string, object> d = obj as Dictionary<string, object>;
+        object v;
+        return d != null && d.TryGetValue(key, out v) ? v : null;
+    }
+    private static string GetString(object value) { return value == null ? "" : Convert.ToString(value, CultureInfo.InvariantCulture); }
+    private static int GetInt(object value) { int n; return Int32.TryParse(GetString(value), NumberStyles.Integer, CultureInfo.InvariantCulture, out n) ? n : 0; }
+    private static double GetDouble(object value) { double n; return Double.TryParse(GetString(value), NumberStyles.Float, CultureInfo.InvariantCulture, out n) ? n : 0.0; }
+    private static bool IsTrue(object value) { bool b; return Boolean.TryParse(GetString(value), out b) && b; }
+    private static bool IsInteger(object value)
+    {
+        return value is sbyte || value is byte || value is short || value is ushort ||
+               value is int || value is uint || value is long || value is ulong;
+    }
+    private static bool IsNumber(object value)
+    {
+        return IsInteger(value) || value is float || value is double || value is decimal;
+    }
+    private static bool IsJsonArray(object value)
+    {
+        return value is ArrayList || value is object[];
+    }
+    private static bool ValidCoordinate(object value)
+    {
+        if (!IsNumber(value)) return false;
+        double n = GetDouble(value);
+        return !Double.IsNaN(n) && !Double.IsInfinity(n) && Math.Abs(n) <= 10000.0;
+    }
+    private static List<object> AsList(object value)
+    {
+        List<object> list = new List<object>();
+        IEnumerable enumerable = value as IEnumerable;
+        if (enumerable == null || value is string) return list;
+        foreach (object item in enumerable) list.Add(item);
+        return list;
+    }
+    private static string SafeProjectName(string value)
+    {
+        string safe = Regex.Replace(value ?? "", "[^A-Za-z0-9 _-]", "_").Trim();
+        if (safe.Length == 0) throw new InvalidOperationException("Project name becomes empty after sanitization.");
+        if (safe.Length > 64) safe = safe.Substring(0, 64).Trim();
+        return safe;
+    }
+}

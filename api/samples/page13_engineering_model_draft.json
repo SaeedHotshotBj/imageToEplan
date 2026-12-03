@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "1.0",
+  "project": {
+    "name": "Motor_Circuits_46_Sheets",
+    "templatePath": "CHOOSE_FROM_GET_v1_eplan_capabilities",
+    "notes": "Template selection must be replaced with an actual .ept path returned by EPLAN."
+  },
+  "pages": [
+    {
+      "pageNumber": 13,
+      "documentType": "Circuit",
+      "description": "C6 - Motor connections - draft transcription from scan",
+      "sourceFile": "page_013.png",
+      "symbols": [
+        {
+          "id": "p13-motor-2M4",
+          "library": "IEC_symbol",
+          "symbol": "M3",
+          "variant": 0,
+          "deviceTag": "-2M4",
+          "visibleName": "2M4",
+          "xMm": 145.0,
+          "yMm": 196.0,
+          "confidence": 0.82,
+          "verified": false,
+          "reviewNote": "Visible tag appears to be 2M4 / CAPSTAN MOTOR; symbol variant and coordinates need page-scale verification."
+        },
+        {
+          "id": "p13-motor-2M10",
+          "library": "IEC_symbol",
+          "symbol": "M3",
+          "variant": 0,
+          "deviceTag": "-2M10",
+          "visibleName": "2M10",
+          "xMm": 210.0,
+          "yMm": 196.0,
+          "confidence": 0.82,
+          "verified": false,
+          "reviewNote": "Visible tag appears to be 2M10 / WATER PUMP 1; symbol variant and coordinates need page-scale verification."
+        },
+        {
+          "id": "p13-motor-2M11",
+          "library": "IEC_symbol",
+          "symbol": "M3",
+          "variant": 0,
+          "deviceTag": "-2M11",
+          "visibleName": "2M11",
+          "xMm": 275.0,
+          "yMm": 196.0,
+          "confidence": 0.82,
+          "verified": false,
+          "reviewNote": "Visible tag appears to be 2M11 / WATER PUMP 2; symbol variant and coordinates need page-scale verification."
+        }
+      ],
+      "texts": [
+        { "text": "CAPSTAN MOTOR", "xMm": 125.0, "yMm": 238.0, "heightMm": 2.6, "verified": false, "reviewNote": "Transcription appears legible; confirm placement and exact lettering." },
+        { "text": "WATER PUMP 1", "xMm": 193.0, "yMm": 238.0, "heightMm": 2.6, "verified": false, "reviewNote": "Transcription appears legible; confirm placement and exact lettering." },
+        { "text": "WATER PUMP 2", "xMm": 258.0, "yMm": 238.0, "heightMm": 2.6, "verified": false, "reviewNote": "Transcription appears legible; confirm placement and exact lettering." },
+        { "text": "2U4    2V4    2W4    PE", "xMm": 128.0, "yMm": 184.0, "heightMm": 2.0, "verified": false, "reviewNote": "Terminal labels need visual confirmation." },
+        { "text": "2U10   2V10   2W10   PE", "xMm": 190.0, "yMm": 184.0, "heightMm": 2.0, "verified": false, "reviewNote": "Terminal labels need visual confirmation." },
+        { "text": "2U11   2V11   2W11   PE", "xMm": 255.0, "yMm": 184.0, "heightMm": 2.0, "verified": false, "reviewNote": "Terminal labels need visual confirmation." },
+        { "text": "G1\"", "xMm": 160.0, "yMm": 126.0, "heightMm": 2.4, "verified": false, "reviewNote": "Callout transcription and position need review." },
+        { "text": "G3\"", "xMm": 228.0, "yMm": 126.0, "heightMm": 2.4, "verified": false, "reviewNote": "Callout transcription and position need review." },
+        { "text": "B2/X1", "xMm": 199.0, "yMm": 80.0, "heightMm": 2.8, "verified": false, "reviewNote": "Reference text and position need review." },
+        { "text": "BVR-2.5 mm²", "xMm": 344.0, "yMm": 47.0, "heightMm": 2.0, "verified": false, "reviewNote": "Cable note needs review." },
+        { "text": "BVR-6 mm²", "xMm": 344.0, "yMm": 39.0, "heightMm": 2.0, "verified": false, "reviewNote": "Cable note needs review." }
+      ],
+      "graphicsLines": [],
+      "connections": [],
+      "reviewStatus": "draft_only_not_buildable"
+    }
+  ]
+}

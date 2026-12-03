@@ -2,11 +2,11 @@
 
 ## جریان فعلی
 
-Folder / Camera / ZIP → Browser UI → FastAPI Job → Reviewed Engineering JSON → API Validation → EPLAN Bridge → EPLAN Add-in → New ELK + EDB
+`Folder / Camera / ZIP → Browser UI → FastAPI Job → Reviewed Engineering JSON → API Validation → EPLAN Bridge → EPLAN Add-in → New ELK + EDB`
 
 ### دریافت تصاویر
 
-مرورگر Edge یا Chrome از ورودی webkitdirectory برای انتخاب پوشه محلی استفاده می‌کند. فایل‌ها بر اساس نام به شکل طبیعی مرتب می‌شوند تا photo_2 قبل از photo_10 قرار بگیرد. API فقط فرمت‌های PNG/JPG/TIFF/BMP را به‌عنوان تصویر می‌پذیرد و ZIP را نیز با کنترل نوع و اندازه اعضا باز می‌کند.
+مرورگر Edge یا Chrome از ورودی `webkitdirectory` برای انتخاب پوشه محلی استفاده می‌کند. فایل‌ها بر اساس نام به شکل طبیعی مرتب می‌شوند تا `photo_2` قبل از `photo_10` قرار بگیرد. API فقط فرمت‌های PNG/JPG/TIFF/BMP را به‌عنوان تصویر می‌پذیرد و ZIP را نیز با کنترل نوع و اندازه اعضا باز می‌کند.
 
 ### مدل مهندسی
 
@@ -18,7 +18,7 @@ FastAPI محدودیت‌های ساختار، شماره صفحات، منبع 
 
 ### ساخت ELK
 
-Add-in یک پروژه جدید از .ept واقعی ایجاد می‌کند و صفحات Circuit، Function/SymbolReference، متن‌ها و Lineهای گرافیکی را می‌سازد. فایل لینک .elk و پوشه دیتابیس .edb در Documents\EPLAN_ImageToProject\Output قرار می‌گیرند. پروژه موجود کاربر به‌صورت پیش‌فرض بازنویسی نمی‌شود.
+Add-in یک پروژه جدید از `.ept` واقعی ایجاد می‌کند و صفحات Circuit، SymbolReference/Function، متن‌ها و Lineهای گرافیکی را می‌سازد. فایل لینک `.elk` و پوشه دیتابیس `.edb` در `Documents\EPLAN_ImageToProject\Output` قرار می‌گیرند. پروژه موجود کاربر به‌صورت پیش‌فرض بازنویسی نمی‌شود.
 
 ## قابلیت‌هایی که هنوز تکمیل نشده‌اند
 

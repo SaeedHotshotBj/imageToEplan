@@ -14,11 +14,12 @@ AddIn/bin/
 __pycache__/
 .pytest_cache/
 *.py[cod]
-
+api/.venv/
 # Local Bridge build output and secrets
 Bridge/bin/
 Bridge/logs/
 Bridge/src/Program.cs.before_image_project.bak
+Bridge/bin/bridge.config.json
 
 # Generated EPLAN project data and user Job exports
 *.elk
@@ -26,3 +27,5 @@ Bridge/src/Program.cs.before_image_project.bak
 *.zw1
 *.zw9
 *_job_bundle.zip
+
+# Bootstrap archive is intentionally versioned in GitHub; do not replace it locally.

@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $PackageRoot = $PSScriptRoot
 $LogPath = Join-Path $PackageRoot 'RUN-ALL.log'
@@ -47,11 +47,25 @@ function Test-TcpPort([string]$HostName, [int]$Port) {
         return $true
     } catch { return $false } finally { $client.Close() }
 }
+function Get-EplanProcessInventory {
+    return @(Get-CimInstance Win32_Process -Filter "Name='W3u.exe' OR Name='Eplan.exe'" -ErrorAction SilentlyContinue)
+}
+function Get-EplanProcessesForBin([string]$EplanBin) {
+    $expected = @(
+        [IO.Path]::GetFullPath((Join-Path $EplanBin 'W3u.exe')),
+        [IO.Path]::GetFullPath((Join-Path $EplanBin 'Eplan.exe'))
+    )
+    return @(Get-EplanProcessInventory | Where-Object {
+        $_.ExecutablePath -and ($expected -contains [IO.Path]::GetFullPath([string]$_.ExecutablePath))
+    })
+}
 function Get-EplanBin([string]$ExistingPath) {
     if (![string]::IsNullOrWhiteSpace($ExistingPath) -and (Test-Path -LiteralPath (Join-Path $ExistingPath 'Eplan.EplApi.RemoteClientu.dll'))) {
         return (Resolve-Path -LiteralPath $ExistingPath).Path
     }
     $candidates = @(
+        (Join-Path $env:ProgramFiles 'EPLAN\Platform\2.9.4\Bin'),
+        (Join-Path $env:ProgramFiles 'EPLAN\Platform\2.9.4.0\Bin'),
         (Join-Path $env:ProgramFiles 'EPLAN\Platform\2022.0\Bin'),
         (Join-Path $env:ProgramFiles 'EPLAN\Platform\2022.0.3\Bin'),
         (Join-Path $env:ProgramFiles 'EPLAN\Platform\2022\Bin')
@@ -99,15 +113,17 @@ function Compile-AddIn([string]$Compiler, [string]$EplanBin) {
     $frameworkDir = Split-Path -Parent $Compiler
     $webExt = Join-Path $frameworkDir 'System.Web.Extensions.dll'
     if (!(Test-Path -LiteralPath $webExt)) { throw "System.Web.Extensions.dll not found: $webExt" }
-    New-Item -ItemType Directory -Path $AddInOut -Force | Out-Null
+    $pendingDir = Join-Path $AddInOut 'pending'
+    New-Item -ItemType Directory -Path $AddInOut,$pendingDir -Force | Out-Null
+    $pendingDll = Join-Path $pendingDir 'Eplan.ImageProject.Addin.dll'
     $rsp = Join-Path $AddInOut 'Eplan.ImageProject.Addin.rsp'
-    $lines = @('/nologo','/target:library','/platform:x64','/optimize+',('/out:"' + $AddInDll + '"'),'/r:System.dll','/r:System.Core.dll',('/r:"' + $webExt + '"'))
+    $lines = @('/nologo','/target:library','/platform:x64','/optimize+',('/out:"' + $pendingDll + '"'),'/r:System.dll','/r:System.Core.dll',('/r:"' + $webExt + '"'))
     foreach ($name in $required) { $lines += '/r:"' + (Join-Path $EplanBin $name) + '"' }
     $lines += '"' + $AddInSource + '"'
     [IO.File]::WriteAllLines($rsp, [string[]]$lines, [Text.Encoding]::ASCII)
     & $Compiler ('@' + $rsp)
-    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $AddInDll -PathType Leaf)) { throw "EPLAN Add-in compile failed (csc exit code $LASTEXITCODE). See RUN-ALL.log." }
-    return $AddInDll
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $pendingDll -PathType Leaf)) { throw "EPLAN Add-in compile failed (csc exit code $LASTEXITCODE). See RUN-ALL.log." }
+    return $pendingDll
 }
 function Invoke-Bridge([string]$Method, [string]$Path, $Body = $null, [int]$TimeoutSec = 30) {
     $headers = @{ Authorization = 'Bearer ' + $script:BridgeToken }
@@ -124,13 +140,22 @@ function Stop-ThisBridge([string]$ExePath) {
             Stop-Process -Id $item.ProcessId -Force -ErrorAction Stop
         }
     }
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        $remaining = @(Get-CimInstance Win32_Process -Filter "Name='Eplan2022Bridge.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and [string]::Equals([IO.Path]::GetFullPath($_.ExecutablePath), $wanted, [StringComparison]::OrdinalIgnoreCase) })
+        if ($remaining.Count -eq 0) { return }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    throw 'The package Bridge process did not exit after Stop-Process; refusing to overwrite its executable.'
 }
 function Wait-Bridge([int]$TimeoutSec = 35) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     do {
         try {
             $health = Invoke-Bridge 'GET' '/health' $null 4
-            if ($health.ok -eq $true -and $health.service -eq 'EPLAN 2022 Bridge') { return $health }
+            $expectedRoot = [IO.Path]::GetFullPath($PackageRoot).TrimEnd('\')
+            $reportedRoot = [IO.Path]::GetFullPath([string]$health.packageRoot).TrimEnd('\')
+            if ($health.ok -eq $true -and $health.service -eq 'EPLAN 2022 Bridge' -and [string]::Equals($expectedRoot,$reportedRoot,[StringComparison]::OrdinalIgnoreCase) -and $health.remoteClientDllFound -eq $true) { return $health }
         } catch { Start-Sleep -Milliseconds 500 }
     } while ((Get-Date) -lt $deadline)
     throw "Bridge did not become healthy on http://127.0.0.1:$BridgePort. See Bridge\bin\bridge.log."
@@ -155,7 +180,12 @@ try {
     $bridgeTemplate = Read-JsonFile (Join-Path $BridgeRoot 'bridge.config.template.json')
     if (Test-Path -LiteralPath $BridgeConfigPath -PathType Leaf) { $bridgeCfg = Read-JsonFile $BridgeConfigPath } else { $bridgeCfg = $bridgeTemplate }
     $eplanBin = Get-EplanBin ([string]$bridgeCfg.eplanBin)
-    $eplanProcesses = @(Get-Process -Name 'Eplan','W3u' -ErrorAction SilentlyContinue)
+    $allEplanProcesses = Get-EplanProcessInventory
+    $eplanProcesses = Get-EplanProcessesForBin $eplanBin
+    if ($allEplanProcesses.Count -gt 0 -and $eplanProcesses.Count -eq 0) {
+        $runningPaths = @($allEplanProcesses | ForEach-Object { if ($_.ExecutablePath) { [string]$_.ExecutablePath } else { '[path unavailable]' } }) -join '; '
+        throw "Another EPLAN installation is already running. This package selected '$eplanBin' but found: $runningPaths. Close the other EPLAN instance or select its matching API Bin folder. The launcher will not connect to an ambiguous EPLAN process."
+    }
     if ($eplanProcesses.Count -eq 0) {
         $eplanExe = @((Join-Path $eplanBin 'W3u.exe'), (Join-Path $eplanBin 'Eplan.exe')) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
         if (!$eplanExe) { throw "EPLAN process is not running and neither W3u.exe nor Eplan.exe was found in $eplanBin. Start EPLAN manually and run again." }
@@ -164,10 +194,10 @@ try {
         $startupDeadline = (Get-Date).AddSeconds(180)
         do {
             Start-Sleep -Seconds 2
-            $eplanProcesses = @(Get-Process -Name 'Eplan','W3u' -ErrorAction SilentlyContinue)
+            $eplanProcesses = Get-EplanProcessesForBin $eplanBin
             if ($eplanProcesses.Count -gt 0) { break }
         } while ((Get-Date) -lt $startupDeadline)
-        if ($eplanProcesses.Count -eq 0) { throw 'EPLAN did not start within 180 seconds. Start EPLAN manually and inspect its startup dialogs.' }
+        if ($eplanProcesses.Count -eq 0) { throw 'EPLAN did not start from the selected Bin directory within 180 seconds. Start it manually and inspect its startup dialogs.' }
     }
     $bridgeToken = [string]$bridgeCfg.token
     if ($bridgeToken.Length -lt 32) { $bridgeToken = New-Token }
@@ -181,21 +211,22 @@ try {
     $bridgeCfg.token = $bridgeToken
     $bridgeCfg.listenPort = $BridgePort
     $bridgeCfg.eplanPort = $eplanPort
-    $bridgeCfg.executeActions = $false
     $bridgeCfg.imageProjectAddinPath = $AddInDll
     Write-JsonFile $BridgeConfigPath $bridgeCfg
     $script:BridgeToken = $bridgeToken
     Write-Host "EPLAN API DLL directory: $eplanBin" -ForegroundColor Green
     Write-Host 'Bridge token configured (secret kept hidden); generic action execution remains disabled.' -ForegroundColor Green
 
-    Write-Step '3/8 - Compile Bridge and EPLAN Add-in against installed P8 2022 DLLs'
+    Write-Step '3/8 - Stop this package Bridge and compile Bridge/Add-in against installed P8 2022 DLLs'
+    $bridgeExe = Join-Path $BridgeBin 'Eplan2022Bridge.exe'
+    Stop-ThisBridge $bridgeExe
+    if (Test-TcpPort '127.0.0.1' $BridgePort) { throw "Port $BridgePort is still used after stopping this package Bridge. No unrelated process will be terminated." }
     $bridgeExe = Compile-Bridge $compiler
-    $addin = Compile-AddIn $compiler $eplanBin
+    $pendingAddin = Compile-AddIn $compiler $eplanBin
     Write-Host "Bridge compiled: $bridgeExe" -ForegroundColor Green
-    Write-Host "EPLAN Add-in compiled: $addin" -ForegroundColor Green
+    Write-Host "EPLAN Add-in compiled to a safe staging path: $pendingAddin" -ForegroundColor Green
 
     Write-Step '4/8 - Start Bridge and verify EPLAN Remote Client'
-    Stop-ThisBridge $bridgeExe
     if (Test-TcpPort '127.0.0.1' $BridgePort) { throw "Port $BridgePort is already used by another process. This launcher will not stop an unrelated service. Close the other Bridge or change the configured port and API URL together." }
     Start-Process -FilePath $bridgeExe -WorkingDirectory $BridgeBin -WindowStyle Hidden | Out-Null
     $health = Wait-Bridge 40
@@ -213,7 +244,7 @@ try {
     Write-Host 'Bridge is connected to EPLAN.' -ForegroundColor Green
 
     Write-Step '5/8 - Register the package Add-in and test its capabilities action'
-    $reg = Invoke-Bridge 'POST' '/image-project/register-addon' @{ dllPath = $addin } 60
+    $reg = Invoke-Bridge 'POST' '/image-project/register-addon' @{ dllPath = $AddInDll } 60
     if ($reg.ok -ne $true) { throw ('EPLAN Add-in registration failed: ' + ($reg | ConvertTo-Json -Compress -Depth 5)) }
     $caps = Invoke-Bridge 'GET' '/image-project/capabilities' $null 60
     if ($caps.ok -ne $true -or $caps.apiGeneration -ne '2.9') { throw ('Add-in capabilities action failed: ' + ($caps | ConvertTo-Json -Compress -Depth 6)) }
@@ -264,10 +295,15 @@ try {
     if (Test-TcpPort '127.0.0.1' $ApiPort) {
         try {
             $existingApi = Invoke-RestMethod -Uri "http://127.0.0.1:$ApiPort/health" -TimeoutSec 3
-            if ($existingApi.service -ne 'EPLAN Image-to-Project API') { throw "Port $ApiPort is occupied by a different service; it was not stopped." }
         } catch {
-            if ($_.Exception.Message -like '*occupied by a different service*') { throw }
-            throw "Port $ApiPort is in use but the existing API did not respond correctly. Close that process and retry. Details: $($_.Exception.Message)"
+            throw "Port $ApiPort is in use but the existing service did not return a valid API health response. Close that process and retry. Details: $($_.Exception.Message)"
+        }
+        $expectedRoot = [IO.Path]::GetFullPath($PackageRoot).TrimEnd('\')
+        $reportedPackage = [string]$existingApi.packageRoot
+        if ([string]::IsNullOrWhiteSpace($reportedPackage)) { throw "Port $ApiPort is occupied by a service without package identity; it was not stopped." }
+        $reportedRoot = [IO.Path]::GetFullPath($reportedPackage).TrimEnd('\')
+        if ($existingApi.service -ne 'EPLAN Image-to-Project API' -or -not [string]::Equals($expectedRoot,$reportedRoot,[StringComparison]::OrdinalIgnoreCase)) {
+            throw "Port $ApiPort is occupied by a different API process/package; it was not stopped."
         }
     } else {
         $outLog = Join-Path $ApiLogRoot 'uvicorn.out.log'
@@ -279,7 +315,9 @@ try {
     do {
         try {
             $apiHealth = Invoke-RestMethod -Uri "http://127.0.0.1:$ApiPort/health" -TimeoutSec 3
-            if ($apiHealth.service -eq 'EPLAN Image-to-Project API') { $apiHealthy = $true; break }
+            $expectedRoot = [IO.Path]::GetFullPath($PackageRoot).TrimEnd('\')
+            $reportedRoot = [IO.Path]::GetFullPath([string]$apiHealth.packageRoot).TrimEnd('\')
+            if ($apiHealth.service -eq 'EPLAN Image-to-Project API' -and [string]::Equals($expectedRoot,$reportedRoot,[StringComparison]::OrdinalIgnoreCase)) { $apiHealthy = $true; break }
         } catch { Start-Sleep -Milliseconds 750 }
     } while ((Get-Date) -lt $deadline)
     if (!$apiHealthy) { throw 'Local API did not start. Inspect api\logs\uvicorn.err.log.' }

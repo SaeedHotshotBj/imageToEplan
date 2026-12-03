@@ -7,7 +7,7 @@ if errorlevel 1 (echo ERROR: Git is not installed or not in PATH.& pause& exit /
 if not exist ".git\" (echo ERROR: This folder is not a Git clone.& pause& exit /b 1)
 for /f "delims=" %%B in ('git branch --show-current') do set "BRANCH=%%B"
 if not "%BRANCH%"=="main" (echo ERROR: Current branch is "%BRANCH%". Switch to main before sending.& pause& exit /b 1)
-echo Checking files to be sent. Local secrets/runtime files are excluded by .gitignore.
+echo Checking files to be sent. Local secrets are excluded by .gitignore.
 git status --short
 echo.
 set /p "MSG=Commit message (English recommended): "

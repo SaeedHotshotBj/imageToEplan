@@ -1,0 +1,698 @@
+from __future__ import annotations
+
+import json
+import io
+import os
+import re
+import shutil
+import uuid
+import zipfile
+import threading
+from urllib.parse import urlsplit
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request as FastAPIRequest, UploadFile
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from PIL import Image, UnidentifiedImageError
+
+APP_DIR = Path(__file__).resolve().parent.parent
+MAX_MODEL_BYTES = 10 * 1024 * 1024
+MAX_ZIP_BYTES = 150 * 1024 * 1024
+MAX_ZIP_ENTRIES = 2000
+MAX_JOB_IMAGE_BYTES = 600 * 1024 * 1024
+MAX_IMAGE_PIXELS = 150_000_000
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+_JOB_LOCKS: dict[str, threading.RLock] = {}
+_JOB_LOCKS_GUARD = threading.Lock()
+PACKAGE_DIR = APP_DIR.parent
+WEB_UI_PATH = PACKAGE_DIR / "web" / "index.html"
+CONFIG_PATH = APP_DIR / "api_config.json"
+security = HTTPBearer(auto_error=False)
+app = FastAPI(
+    title="EPLAN Image-to-Project API",
+    version="0.1.0",
+    description=(
+        "Local API for receiving drawing images, storing a reviewed engineering model, "
+        "validating it against EPLAN 2022, and invoking a fixed allow-listed EPLAN Add-in action. "
+        "Image understanding itself is performed by the vision/engineering analysis stage; this API does not infer wires from pixels."
+    ),
+)
+
+
+def load_config() -> dict[str, Any]:
+    if not CONFIG_PATH.exists():
+        raise RuntimeError(f"API config is missing: {CONFIG_PATH}. Run the package RUN.bat first.")
+    data = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
+    required = ("api_token", "bridge_config_path", "workspace_root")
+    missing = [k for k in required if not data.get(k)]
+    if missing:
+        raise RuntimeError("Missing API config keys: " + ", ".join(missing))
+    return data
+
+
+def config() -> dict[str, Any]:
+    try:
+        return load_config()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+def job_lock(job_id: str) -> threading.RLock:
+    canonical = str(uuid.UUID(job_id))
+    with _JOB_LOCKS_GUARD:
+        lock = _JOB_LOCKS.get(canonical)
+        if lock is None:
+            lock = threading.RLock()
+            _JOB_LOCKS[canonical] = lock
+        return lock
+
+
+def save_json_atomic(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp-" + uuid.uuid4().hex)
+    try:
+        temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def job_root() -> Path:
+    root = Path(config()["workspace_root"]) / "jobs"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def job_dir(job_id: str) -> Path:
+    try:
+        canonical = str(uuid.UUID(job_id))
+    except Exception:
+        raise HTTPException(status_code=400, detail="job_id must be a UUID")
+    root = job_root().resolve()
+    target = (root / canonical).resolve()
+    if root not in target.parents:
+        raise HTTPException(status_code=400, detail="Invalid job path")
+    if not target.is_dir():
+        raise HTTPException(status_code=404, detail="Job not found")
+    return target
+
+
+def read_job(path: Path) -> dict[str, Any]:
+    f = path / "job.json"
+    if not f.exists():
+        raise HTTPException(status_code=404, detail="Job metadata is missing")
+    return json.loads(f.read_text(encoding="utf-8"))
+
+
+def write_job(path: Path, data: dict[str, Any]) -> None:
+    data["updatedAt"] = datetime.now(timezone.utc).isoformat()
+    save_json_atomic(path / "job.json", data)
+
+
+async def require_auth(credentials: HTTPAuthorizationCredentials | None = Depends(security)) -> str:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(status_code=401, detail="Authorization: Bearer <API token> is required")
+    expected = str(config()["api_token"])
+    if len(expected) < 40:
+        raise HTTPException(status_code=503, detail="API token configuration is too short; run RUN.bat to generate a secure token")
+    if not secrets_equal(credentials.credentials, expected):
+        raise HTTPException(status_code=401, detail="Invalid API token")
+    return credentials.credentials
+
+
+def secrets_equal(a: str, b: str) -> bool:
+    import hmac
+    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
+def bridge_request(method: str, path: str, payload: dict[str, Any] | None = None, timeout: int = 30) -> dict[str, Any]:
+    cfg = config()
+    bridge_cfg_path = Path(cfg["bridge_config_path"])
+    if not bridge_cfg_path.is_file():
+        raise HTTPException(status_code=503, detail=f"Bridge config not found: {bridge_cfg_path}")
+    try:
+        bridge_cfg = json.loads(bridge_cfg_path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=503, detail=f"Bridge config is unreadable: {exc}")
+    token = str(bridge_cfg.get("token", ""))
+    if len(token) < 32 or "\r" in token or "\n" in token:
+        raise HTTPException(status_code=503, detail="Local Bridge token is missing/invalid")
+    base = str(cfg.get("bridge_url", "http://127.0.0.1:8765")).rstrip("/")
+    parsed = urlsplit(base)
+    try:
+        port = parsed.port
+    except ValueError:
+        raise HTTPException(status_code=503, detail="Bridge URL contains an invalid port")
+    if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or parsed.username or parsed.password or parsed.query or parsed.fragment
+            or parsed.path not in {"", "/"} or (port is not None and not (1 <= port <= 65535))):
+        raise HTTPException(status_code=503, detail="Bridge URL must be a plain HTTP loopback address (127.0.0.1/localhost/::1)")
+    if not path.startswith("/") or path.startswith("//") or "\r" in path or "\n" in path:
+        raise HTTPException(status_code=500, detail="Invalid internal Bridge route")
+    body = None if payload is None else json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    req = Request(base + path, data=body, headers=headers, method=method.upper())
+    try:
+        with urlopen(req, timeout=timeout) as response:
+            raw = response.read(2 * 1024 * 1024 + 1)
+    except HTTPError as exc:
+        detail = exc.read(8192).decode("utf-8", "replace")
+        raise HTTPException(status_code=502, detail=f"Bridge HTTP {exc.code}: {detail}")
+    except (URLError, TimeoutError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=f"Cannot reach local EPLAN Bridge: {exc}")
+    if len(raw) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=502, detail="Bridge response exceeded 2 MB")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(status_code=502, detail="Bridge returned an invalid UTF-8/JSON response")
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=502, detail="Bridge response was not a JSON object")
+    return data
+
+
+def clean_name(value: str) -> str:
+    value = re.sub(r"[^A-Za-z0-9 _-]", "_", (value or "")).strip()
+    value = re.sub(r"\s+", " ", value)
+    if not value:
+        raise HTTPException(status_code=422, detail="project_name is required")
+    return value[:64].rstrip()
+
+
+def validate_model_local(model: Any, image_files: set[str]) -> list[str]:
+    """Strictly validate the reviewed engineering model before EPLAN is called.
+
+    This is deliberately not an image recognizer. Electrical connectivity remains
+    rejected until a pin-to-pin writer is implemented and tested against EPLAN 2022.
+    """
+    errors: list[str] = []
+    if not isinstance(model, dict):
+        return ["Model must be a JSON object"]
+    if model.get("schemaVersion") != "1.0":
+        errors.append("schemaVersion must be '1.0'")
+    project = model.get("project")
+    if not isinstance(project, dict):
+        errors.append("project object is required")
+    else:
+        name = project.get("name")
+        if not isinstance(name, str) or name != name.strip() or not re.fullmatch(r"[A-Za-z0-9 _-]{1,64}", name):
+            errors.append("project.name must be a 1-64 character safe string without leading or trailing spaces")
+        template_path = project.get("templatePath")
+        if not isinstance(template_path, str) or not template_path.strip():
+            errors.append("project.templatePath must be selected from EPLAN capabilities")
+    pages = model.get("pages")
+    if not isinstance(pages, list) or not (1 <= len(pages) <= 200):
+        return errors + ["pages must contain between 1 and 200 page objects"]
+    seen: set[int] = set()
+    for page_index, page in enumerate(pages, start=1):
+        if not isinstance(page, dict):
+            errors.append(f"Page entry {page_index} must be an object")
+            continue
+        raw_number = page.get("pageNumber")
+        if isinstance(raw_number, bool) or not isinstance(raw_number, int):
+            number = 0
+            errors.append(f"Page entry {page_index}: pageNumber must be an integer")
+        else:
+            number = raw_number
+            if not (1 <= number <= 9999) or number in seen:
+                errors.append(f"pageNumber {number} is invalid or duplicated")
+        seen.add(number)
+        if page.get("documentType") != "Circuit":
+            errors.append(f"Page {number}: documentType must explicitly be Circuit")
+        source = page.get("sourceFile")
+        if source is not None:
+            if not isinstance(source, str) or source not in image_files:
+                errors.append(f"Page {number}: sourceFile does not belong to this job: {source}")
+        description = page.get("description")
+        if description is not None and (not isinstance(description, str) or len(description) > 1024):
+            errors.append(f"Page {number}: description must be a string with at most 1024 characters")
+        page_arrays: dict[str, list[Any]] = {}
+        for field_name in ("symbols", "texts", "graphicsLines", "connections"):
+            field_value = page.get(field_name, [])
+            if field_value is None:
+                field_value = []
+            if not isinstance(field_value, list):
+                errors.append(f"Page {number}: {field_name} must be an array")
+                page_arrays[field_name] = []
+            else:
+                page_arrays[field_name] = field_value
+                if len(field_value) > 5000:
+                    errors.append(f"Page {number}: {field_name} cannot contain more than 5000 items")
+        for symbol in page_arrays["symbols"]:
+            if not isinstance(symbol, dict):
+                errors.append(f"Page {number}: invalid symbol entry")
+                continue
+            tag = symbol.get("deviceTag", "?")
+            if symbol.get("verified") is not True:
+                errors.append(f"Page {number}: symbol {tag} is not marked verified")
+            confidence = symbol.get("confidence")
+            if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not (0.90 <= float(confidence) <= 1.0):
+                errors.append(f"Page {number}: symbol {tag} confidence must be a number from 0.90 to 1.00")
+            for field in ("library", "symbol", "deviceTag"):
+                value = symbol.get(field)
+                if not isinstance(value, str) or not value.strip() or len(value) > 255:
+                    errors.append(f"Page {number}: symbol {tag} requires {field} as a non-empty string (max 255 chars)")
+            visible_name = symbol.get("visibleName")
+            if visible_name is not None and (not isinstance(visible_name, str) or len(visible_name) > 255):
+                errors.append(f"Page {number}: visibleName must be a string with at most 255 characters")
+            variant = symbol.get("variant", 0)
+            if isinstance(variant, bool) or not isinstance(variant, int) or not (0 <= variant <= 999):
+                errors.append(f"Page {number}: symbol {tag} variant must be an integer from 0 to 999")
+            if not finite_coord(symbol.get("xMm")) or not finite_coord(symbol.get("yMm")):
+                errors.append(f"Page {number}: symbol {tag} has invalid xMm/yMm")
+        for text_item in page_arrays["texts"]:
+            if not isinstance(text_item, dict):
+                errors.append(f"Page {number}: invalid text entry")
+                continue
+            text_value = text_item.get("text")
+            if text_item.get("verified") is not True:
+                errors.append(f"Page {number}: text item is not verified")
+            if not isinstance(text_value, str) or not text_value.strip() or len(text_value) > 4096:
+                errors.append(f"Page {number}: text must be a non-empty string with max 4096 chars")
+            height = text_item.get("heightMm")
+            if isinstance(height, bool) or not isinstance(height, (int, float)) or not (0 < float(height) <= 50):
+                errors.append(f"Page {number}: heightMm must be a number >0 and <=50")
+            if not finite_coord(text_item.get("xMm")) or not finite_coord(text_item.get("yMm")):
+                errors.append(f"Page {number}: text coordinates are invalid")
+        if page_arrays["connections"]:
+            errors.append(f"Page {number}: electrical connections are not enabled in this writer; no guessed wires will be created")
+        for line in page_arrays["graphicsLines"]:
+            if not isinstance(line, dict) or line.get("verified") is not True:
+                errors.append(f"Page {number}: every graphical line needs explicit verification")
+                continue
+            points = line.get("points")
+            if not isinstance(points, list) or len(points) < 2 or len(points) > 1000:
+                errors.append(f"Page {number}: a graphical line needs between 2 and 1000 points")
+                continue
+            for point in points:
+                if not isinstance(point, dict) or not finite_coord(point.get("xMm")) or not finite_coord(point.get("yMm")):
+                    errors.append(f"Page {number}: graphical line has invalid point")
+        content_count = sum(len(page_arrays[key]) for key in ("symbols", "texts", "graphicsLines"))
+        if content_count == 0:
+            errors.append(f"Page {number}: no analyzed drawing objects were supplied; an empty draft cannot be built as a schematic")
+    return errors
+
+
+def finite_coord(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    n = float(value)
+    return -10000 <= n <= 10000 and n == n and abs(n) != float("inf")
+
+
+@app.get("/", include_in_schema=False)
+def control_panel():
+    """Serve the local camera/upload workflow UI from the same-origin API host."""
+    from fastapi.responses import FileResponse
+    if not WEB_UI_PATH.is_file():
+        raise HTTPException(status_code=503, detail=f"Control panel is missing: {WEB_UI_PATH}")
+    return FileResponse(WEB_UI_PATH, media_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    return {"ok": True, "service": "EPLAN Image-to-Project API", "version": app.version,
+            "bind": "127.0.0.1", "controlPanel": "/", "packageRoot": str(PACKAGE_DIR.resolve())}
+
+
+@app.get("/v1/eplan/capabilities", dependencies=[Depends(require_auth)])
+def capabilities() -> dict[str, Any]:
+    result = bridge_request("GET", "/image-project/capabilities", timeout=40)
+    if result.get("ok") is not True:
+        raise HTTPException(status_code=502, detail=result)
+    return result
+
+
+@app.post("/v1/jobs", dependencies=[Depends(require_auth)])
+async def create_job(
+    request: FastAPIRequest,
+    files: list[UploadFile] = File(...),
+    project_name: str = Form("Image_Rebuild"),
+) -> dict[str, Any]:
+    if not files or len(files) > 150:
+        raise HTTPException(status_code=422, detail="Upload between 1 and 150 image files or ZIP archives")
+    project_name = clean_name(project_name)
+    job_id = str(uuid.uuid4())
+    folder = job_root() / job_id
+    source_dir = folder / "source"
+    archive_dir = folder / "archives"
+    source_dir.mkdir(parents=True, exist_ok=False)
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    saved: list[dict[str, Any]] = []
+    archives: list[str] = []
+    total = 0
+
+    def save_and_verify_image(image_bytes: bytes, original_name: str) -> None:
+        nonlocal total
+        if len(image_bytes) > 30 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail=f"Image {original_name} exceeds 30 MB")
+        extension = Path(original_name).suffix.lower()
+        if extension not in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}:
+            raise HTTPException(status_code=415, detail=f"Unsupported image format: {original_name}")
+        total += len(image_bytes)
+        if total > MAX_JOB_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="Job exceeds 600 MB total image data")
+        index = len(saved) + 1
+        stored_name = f"page_{index:03d}{extension}"
+        target = source_dir / stored_name
+        target.write_bytes(image_bytes)
+        try:
+            with Image.open(target) as im:
+                width, height = im.size
+                fmt = im.format
+                if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+                    raise HTTPException(status_code=413, detail=f"Image dimensions are invalid or exceed the {MAX_IMAGE_PIXELS:,}-pixel safety limit: {original_name}")
+                im.verify()
+        except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+            target.unlink(missing_ok=True)
+            raise HTTPException(status_code=415, detail=f"Invalid or unreadable image {original_name}: {exc}")
+        stem = Path(original_name).stem
+        match = re.search(r"(?:page|sheet|photo|scan|drawing|dwg|p)[ _-]?(\d{1,4})(?:\D|$)", stem, re.IGNORECASE)
+        if not match:
+            match = re.match(r"^(\d{1,4})(?:\D|$)", stem)
+        inferred_page = int(match.group(1)) if match else None
+        saved.append({"index": index, "originalName": original_name, "storedName": stored_name,
+                      "inferredPageNumber": inferred_page, "bytes": len(image_bytes),
+                      "width": width, "height": height, "format": fmt})
+
+    try:
+        for source_index, upload in enumerate(files, start=1):
+            extension = Path(upload.filename or "").suffix.lower()
+            if extension == ".zip":
+                archive_data = await upload.read(150 * 1024 * 1024 + 1)
+                if len(archive_data) > MAX_ZIP_BYTES:
+                    raise HTTPException(status_code=413, detail=f"ZIP archive {upload.filename} exceeds 150 MB compressed size")
+                if not archive_data:
+                    raise HTTPException(status_code=400, detail=f"ZIP archive {upload.filename} is empty")
+                archive_name = f"source_{source_index:03d}.zip"
+                (archive_dir / archive_name).write_bytes(archive_data)
+                archives.append(archive_name)
+                try:
+                    with zipfile.ZipFile(io.BytesIO(archive_data), "r") as zf:
+                        infos = zf.infolist()
+                        if len(infos) > MAX_ZIP_ENTRIES:
+                            raise HTTPException(status_code=413, detail=f"ZIP archive {upload.filename} contains too many entries (max {MAX_ZIP_ENTRIES})")
+                        image_members = []
+                        uncompressed_total = 0
+                        for archive_position, info in enumerate(infos):
+                            if info.file_size < 0 or info.compress_size < 0:
+                                raise HTTPException(status_code=415, detail=f"ZIP archive {upload.filename} contains invalid size metadata")
+                            if info.file_size > 0:
+                                ratio = info.file_size / max(1, info.compress_size)
+                                if ratio > 1000:
+                                    raise HTTPException(status_code=413, detail=f"ZIP member {info.filename} has an unsafe compression ratio")
+                                uncompressed_total += info.file_size
+                                if uncompressed_total > MAX_JOB_IMAGE_BYTES:
+                                    raise HTTPException(status_code=413, detail="ZIP archive expands beyond the 600 MB job limit")
+                            if info.is_dir():
+                                continue
+                            inner_name = Path(info.filename.replace("\\", "/")).name
+                            inner_ext = Path(inner_name).suffix.lower()
+                            if inner_ext not in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}:
+                                continue
+                            image_members.append((archive_position, info, inner_name))
+
+                        # ZIPs often store photo_10 before photo_1 lexicographically.
+                        # Natural filename ordering preserves the intended engineering page order.
+                        def natural_key(value: str):
+                            # Typed tuple parts avoid int-vs-string comparison errors
+                            # when an archive mixes numbered and unnumbered filenames.
+                            return [(0, int(part)) if part.isdigit() else (1, part.casefold())
+                                    for part in re.split(r"(\d+)", value)]
+
+                        def member_order(item):
+                            archive_position, info, inner_name = item
+                            stem = Path(inner_name).stem
+                            match = re.search(r"(?:page|sheet|photo|scan|drawing|dwg|p)[ _-]?(\d{1,4})(?:\D|$)", stem, re.IGNORECASE)
+                            if not match:
+                                match = re.match(r"^(\d{1,4})(?:\D|$)", stem)
+                            if match:
+                                return (0, int(match.group(1)), natural_key(info.filename), archive_position)
+                            return (1, 0, natural_key(info.filename), archive_position)
+
+                        image_members.sort(key=member_order)
+                        for archive_position, info, inner_name in image_members:
+                            if info.file_size <= 0 or info.file_size > 30 * 1024 * 1024:
+                                raise HTTPException(status_code=413, detail=f"ZIP member {inner_name} is empty or exceeds 30 MB")
+                            if len(saved) >= 150:
+                                raise HTTPException(status_code=413, detail="A job cannot contain more than 150 images")
+                            with zf.open(info, "r") as source:
+                                image_bytes = source.read(30 * 1024 * 1024 + 1)
+                            save_and_verify_image(image_bytes, inner_name)
+                except zipfile.BadZipFile as exc:
+                    raise HTTPException(status_code=415, detail=f"Invalid ZIP archive {upload.filename}: {exc}")
+            else:
+                if extension not in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}:
+                    raise HTTPException(status_code=415, detail=f"Unsupported file format: {extension}. Upload image files or ZIP.")
+                image_bytes = await upload.read(30 * 1024 * 1024 + 1)
+                save_and_verify_image(image_bytes, upload.filename or f"image_{source_index}{extension}")
+            if len(saved) > 150:
+                raise HTTPException(status_code=413, detail="A job cannot contain more than 150 images")
+        if not saved:
+            raise HTTPException(status_code=422, detail="No supported image files were found in the upload")
+        now = datetime.now(timezone.utc).isoformat()
+        metadata = {"jobId": job_id, "projectName": project_name, "status": "images_received",
+                    "createdAt": now, "updatedAt": now, "images": saved, "archives": archives,
+                    "imageCount": len(saved), "totalBytes": total, "modelReady": False,
+                    "validated": False, "buildStarted": False}
+        write_job(folder, metadata)
+        return {"ok": True, "jobId": job_id, "imageCount": len(saved), "totalBytes": total,
+                "archivesStored": archives, "status": metadata["status"],
+                "next": f"PUT /v1/jobs/{job_id}/model"}
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
+@app.post("/v1/jobs/from-model", dependencies=[Depends(require_auth)])
+async def create_job_from_model(request: FastAPIRequest) -> dict[str, Any]:
+    """Create a job from an engineering model already analyzed by a vision client.
+
+    This route is intended for a ChatGPT Action/connector: the assistant can inspect
+    images attached in the conversation, then submit the reviewed JSON model without
+    needing to re-upload large image binaries through the Action interface.
+    sourceManifest is optional and records source filenames only; it does not claim
+    that the image bytes were transferred to this local machine.
+    """
+    raw_body = await request.body()
+    if len(raw_body) > MAX_MODEL_BYTES:
+        raise HTTPException(status_code=413, detail=f"Model request exceeds {MAX_MODEL_BYTES // (1024 * 1024)} MB")
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="Request body must be valid UTF-8 JSON")
+    if not isinstance(payload, dict) or not isinstance(payload.get("model"), dict):
+        raise HTTPException(status_code=422, detail="Body must contain a model JSON object")
+
+    model = payload["model"]
+    project_obj = model.get("project") if isinstance(model.get("project"), dict) else {}
+    requested_name = payload.get("project_name") or project_obj.get("name") or "Image_Rebuild"
+    if not isinstance(requested_name, str):
+        raise HTTPException(status_code=422, detail="project_name must be a string")
+    project_name = clean_name(requested_name)
+    source_manifest = payload.get("sourceManifest", [])
+    if not isinstance(source_manifest, list) or len(source_manifest) > 200:
+        raise HTTPException(status_code=422, detail="sourceManifest must be an array with at most 200 filenames")
+
+    images: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for index, item in enumerate(source_manifest, start=1):
+        if not isinstance(item, str) or not item.strip() or len(item) > 255:
+            raise HTTPException(status_code=422, detail="sourceManifest entries must be non-empty filenames (max 255 chars)")
+        name = Path(item.replace("\\", "/")).name
+        name_key = name.casefold()
+        if (name in {"", ".", ".."} or name.endswith((".", " "))
+                or any(ord(char) < 32 or char in '<>:\"/\\|?*' for char in name)
+                or name_key in seen_names):
+            raise HTTPException(status_code=422, detail=f"Invalid or duplicated sourceManifest filename: {item}")
+        seen_names.add(name_key)
+        images.append({"index": index, "originalName": name, "storedName": name,
+                       "inferredPageNumber": index, "externallyReferenced": True,
+                       "imageBytesUploaded": False})
+
+    job_id = str(uuid.uuid4())
+    folder = job_root() / job_id
+    (folder / "source").mkdir(parents=True, exist_ok=False)
+    (folder / "archives").mkdir(parents=True, exist_ok=True)
+    model = dict(model)
+    model["jobId"] = job_id
+    save_json_atomic(folder / "model.json", model)
+    now = datetime.now(timezone.utc).isoformat()
+    metadata = {"jobId": job_id, "projectName": project_name, "status": "model_received",
+                "createdAt": now, "updatedAt": now, "images": images, "archives": [],
+                "imageCount": len(images), "totalBytes": 0, "modelReady": True,
+                "validated": False, "buildStarted": False,
+                "sourceMode": "chat_or_external_vision_model",
+                "sourceImageBytesUploaded": False}
+    write_job(folder, metadata)
+    page_items = model.get("pages")
+    page_count = len(page_items) if isinstance(page_items, list) else 0
+    return {"ok": True, "jobId": job_id, "status": "model_received",
+            "pageCount": page_count, "sourceManifestCount": len(images),
+            "sourceImageBytesUploaded": False,
+            "next": f"POST /v1/jobs/{job_id}/validate"}
+
+
+@app.get("/v1/jobs/{job_id}", dependencies=[Depends(require_auth)])
+def get_job(job_id: str) -> dict[str, Any]:
+    folder = job_dir(job_id)
+    return read_job(folder)
+
+
+@app.put("/v1/jobs/{job_id}/model", dependencies=[Depends(require_auth)])
+async def put_model(job_id: str, request: FastAPIRequest) -> dict[str, Any]:
+    canonical = str(uuid.UUID(job_id))
+    raw_body = await request.body()
+    if len(raw_body) > MAX_MODEL_BYTES:
+        raise HTTPException(status_code=413, detail=f"Model exceeds {MAX_MODEL_BYTES // (1024 * 1024)} MB")
+    try:
+        model = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="Request body must be valid UTF-8 JSON")
+    if not isinstance(model, dict):
+        raise HTTPException(status_code=422, detail="Model must be a JSON object")
+    # The API stamps its workspace job id and image provenance; it does not change engineering values.
+    model["jobId"] = canonical
+    with job_lock(canonical):
+        folder = job_dir(canonical)
+        meta = read_job(folder)
+        if meta.get("buildStarted"):
+            raise HTTPException(status_code=409, detail="The model cannot be changed after a build attempt has started. Create a new job.")
+        save_json_atomic(folder / "model.json", model)
+        meta["modelReady"] = True
+        meta["validated"] = False
+        meta["status"] = "model_received"
+        write_job(folder, meta)
+    pages = model.get("pages")
+    return {"ok": True, "jobId": canonical, "status": "model_received", "pageCount": len(pages) if isinstance(pages, list) else 0}
+
+
+@app.get("/v1/jobs/{job_id}/model", dependencies=[Depends(require_auth)])
+def get_model(job_id: str) -> dict[str, Any]:
+    folder = job_dir(job_id)
+    model_path = folder / "model.json"
+    if not model_path.exists():
+        raise HTTPException(status_code=404, detail="No model has been uploaded for this job")
+    return json.loads(model_path.read_text(encoding="utf-8"))
+
+
+@app.post("/v1/jobs/{job_id}/validate", dependencies=[Depends(require_auth)])
+def validate_job(job_id: str) -> dict[str, Any]:
+    canonical = str(uuid.UUID(job_id))
+    with job_lock(canonical):
+        folder = job_dir(canonical)
+        model_path = folder / "model.json"
+        if not model_path.exists():
+            raise HTTPException(status_code=409, detail="Upload the reviewed engineering model first")
+        model = json.loads(model_path.read_text(encoding="utf-8"))
+        meta = read_job(folder)
+        if meta.get("buildStarted"):
+            raise HTTPException(status_code=409, detail="This job has already entered the build stage and cannot be revalidated")
+        meta["validated"] = False
+        meta["status"] = "validating"
+        write_job(folder, meta)
+        image_files = set()
+        for item in meta.get("images", []):
+            if isinstance(item, dict):
+                for key in ("storedName", "originalName"):
+                    value = item.get(key)
+                    if isinstance(value, str):
+                        image_files.add(value)
+        local_errors = validate_model_local(model, image_files)
+        if local_errors:
+            report = {"ok": False, "stage": "api_model_validation", "errors": local_errors,
+                      "message": "The model is incomplete or contains unverified items. EPLAN was not called."}
+            save_json_atomic(folder / "validation.json", report)
+            meta["validated"] = False
+            meta["status"] = "validation_failed"
+            write_job(folder, meta)
+            return report
+        try:
+            caps = capabilities()
+            templates = [str(x.get("path", "")) for x in caps.get("templates", []) if isinstance(x, dict)]
+            selected = str((model.get("project") or {}).get("templatePath", ""))
+            if selected not in templates:
+                report = {"ok": False, "stage": "api_template_validation", "errors": ["project.templatePath must exactly match a template returned by EPLAN /v1/eplan/capabilities"],
+                          "templatesReturnedByEplan": templates}
+                save_json_atomic(folder / "validation.json", report)
+                meta["validated"] = False
+                meta["status"] = "validation_failed"
+                write_job(folder, meta)
+                return report
+            result = bridge_request("POST", "/image-project/validate", {"jobId": canonical}, timeout=90)
+            save_json_atomic(folder / "validation.json", result)
+            meta["validated"] = result.get("ok") is True and result.get("stage") == "eplan_validation"
+            meta["status"] = "validated" if meta["validated"] else "validation_failed"
+            write_job(folder, meta)
+            return result
+        except Exception:
+            meta["validated"] = False
+            meta["status"] = "validation_failed"
+            write_job(folder, meta)
+            raise
+
+
+@app.post("/v1/jobs/{job_id}/build", dependencies=[Depends(require_auth)])
+def build_job(job_id: str) -> dict[str, Any]:
+    canonical = str(uuid.UUID(job_id))
+    with job_lock(canonical):
+        folder = job_dir(canonical)
+        meta = read_job(folder)
+        if not meta.get("validated"):
+            raise HTTPException(status_code=409, detail="This job has not passed both API and EPLAN-side validation")
+        if meta.get("buildStarted"):
+            raise HTTPException(status_code=409, detail="A build attempt has already started for this job. Inspect result.json and the EPLAN output before creating a new job; automatic retry is blocked to prevent duplicate/partial projects.")
+        meta["buildStarted"] = True
+        meta["status"] = "building"
+        write_job(folder, meta)
+        try:
+            result = bridge_request("POST", "/image-project/build", {"jobId": canonical}, timeout=650)
+            link_value = result.get("projectLinkPath") if isinstance(result, dict) else None
+            db_value = result.get("projectDatabasePath") if isinstance(result, dict) else None
+            result_ok = result.get("ok") is True and result.get("stage") == "build_complete"
+            artifacts_ok = isinstance(link_value, str) and link_value.lower().endswith(".elk") and isinstance(db_value, str) and db_value.lower().endswith(".edb")
+            if result_ok and artifacts_ok:
+                link_path = Path(link_value)
+                db_path = Path(db_value)
+                artifacts_ok = link_path.is_file() and link_path.stat().st_size > 0 and db_path.is_dir()
+            if not result_ok or not artifacts_ok:
+                result = dict(result) if isinstance(result, dict) else {"rawResult": str(result)}
+                result["ok"] = False
+                result["stage"] = "build_result_verification_failed"
+                result["error"] = result.get("error") or "Bridge/Add-in did not provide verifiable .elk and .edb artifacts. The job will not be retried automatically."
+            save_json_atomic(folder / "result.json", result)
+            meta["status"] = "build_complete" if result.get("ok") is True and result.get("stage") == "build_complete" else "build_failed"
+            meta["result"] = result
+            write_job(folder, meta)
+            return result
+        except Exception:
+            meta["status"] = "build_failed"
+            write_job(folder, meta)
+            raise
+
+
+@app.get("/v1/jobs/{job_id}/result", dependencies=[Depends(require_auth)])
+def get_result(job_id: str) -> dict[str, Any]:
+    folder = job_dir(job_id)
+    path = folder / "result.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="No EPLAN build result exists yet")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@app.get("/v1/jobs/{job_id}/bundle", dependencies=[Depends(require_auth)])
+def download_bundle(job_id: str):
+    from fastapi.responses import FileResponse
+    folder = job_dir(job_id)
+    archive = folder / (job_id + "_job_bundle.zip")
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in folder.rglob("*"):
+            if path.is_file() and path != archive:
+                zf.write(path, path.relative_to(folder))
+    return FileResponse(archive, filename=archive.name, media_type="application/zip")
