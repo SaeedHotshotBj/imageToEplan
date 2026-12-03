@@ -92,6 +92,15 @@ function Get-ActiveEplanRemoteServer([string]$EplanBin) {
         throw "EPLAN Remote Client DLL not found: $remoteClientDll"
     }
 
+    # Match the Remote Client inventory to the actual Windows process ID.
+    # EplanServerData.EplanPath / registry EplanFullPath may contain command-line
+    # arguments (and quotes), so treating that whole value as a filesystem path
+    # is unsafe and can produce "Illegal characters in path".
+    $expectedProcessIds = @(
+        Get-EplanProcessesForBin $EplanBin | ForEach-Object { [int]$_.ProcessId }
+    )
+    if ($expectedProcessIds.Count -eq 0) { return $null }
+
     $client = $null
     try {
         $remoteAssembly = [Reflection.Assembly]::LoadFrom($remoteClientDll)
@@ -106,21 +115,19 @@ function Get-ActiveEplanRemoteServer([string]$EplanBin) {
         [void]$getActive.Invoke($client, $invokeArgs)
         $servers = $invokeArgs[0]
 
-        $expectedBin = [IO.Path]::GetFullPath($EplanBin).TrimEnd('\\')
         $matches = @()
         foreach ($server in $servers) {
-            $serverPath = [string]$server.EplanPath
-            if ([string]::IsNullOrWhiteSpace($serverPath)) { continue }
-            $serverBin = [IO.Path]::GetFullPath((Split-Path -Parent $serverPath)).TrimEnd('\\')
-            if ([string]::Equals($expectedBin, $serverBin, [StringComparison]::OrdinalIgnoreCase)) {
-                $port = [int]$server.ServerPort
-                if ($port -gt 0 -and $port -le 65535) {
-                    $matches += [pscustomobject]@{
-                        EplanPath = $serverPath
-                        ServerPort = $port
-                        ServerName = [string]$server.ServerName
-                        ProcessId = [int]$server.EplanProcessID
-                    }
+            $serverProcessId = 0
+            try { $serverProcessId = [int]$server.EplanProcessID } catch { }
+            if ($serverProcessId -le 0 -or $expectedProcessIds -notcontains $serverProcessId) { continue }
+
+            $port = [int]$server.ServerPort
+            if ($port -gt 0 -and $port -le 65535) {
+                $matches += [pscustomobject]@{
+                    EplanPath = [string]$server.EplanPath
+                    ServerPort = $port
+                    ServerName = [string]$server.ServerName
+                    ProcessId = $serverProcessId
                 }
             }
         }
@@ -310,7 +317,7 @@ try {
     $allEplanProcesses = Get-EplanProcessInventory
     $eplanProcesses = Get-EplanProcessesForBin $eplanBin
     $listenPort = if ($bridgeCfg.listenPort) { [int]$bridgeCfg.listenPort } else { $BridgePort }
-    $eplanPort = if ($bridgeCfg.eplanPort) { [int]$bridgeCfg.eplanPort } else { 49155 }
+    $eplanPort = 49152
     if ($allEplanProcesses.Count -gt 0 -and $eplanProcesses.Count -eq 0) {
         $runningPaths = @($allEplanProcesses | ForEach-Object { if ($_.ExecutablePath) { [string]$_.ExecutablePath } else { '[path unavailable]' } }) -join '; '
         throw "Another EPLAN installation is already running. This package selected '$eplanBin' but found: $runningPaths. Close the other EPLAN instance or select its matching API Bin folder. The launcher will not connect to an ambiguous EPLAN process."
@@ -348,9 +355,32 @@ try {
         Write-Host "EPLAN Remote Client assigned port $eplanPort (server: $($startedServer.ServerName), process: $($startedServer.ProcessId))." -ForegroundColor Green
 
         $startupDeadline = (Get-Date).AddSeconds(180)
+        $nextInventoryCheck = (Get-Date).AddSeconds(2)
         do {
             Start-Sleep -Seconds 2
             $eplanProcesses = Get-EplanProcessesForBin $eplanBin
+
+            # Confirm the port from EPLAN's live Remote Client inventory after
+            # StartEplan. This is authoritative if the server auto-selected a
+            # port different from the launcher-returned/default value.
+            if ((Get-Date) -ge $nextInventoryCheck -and $eplanProcesses.Count -gt 0) {
+                try {
+                    $discoveredServer = Get-ActiveEplanRemoteServer $eplanBin
+                    if ($null -ne $discoveredServer -and [int]$discoveredServer.ProcessId -eq [int]$startedServer.ProcessId) {
+                        $discoveredPort = [int]$discoveredServer.ServerPort
+                        if ($discoveredPort -gt 0 -and $discoveredPort -le 65535 -and $discoveredPort -ne $eplanPort) {
+                            $eplanPort = $discoveredPort
+                            $bridgeCfg.eplanPort = $eplanPort
+                            Write-Host "EPLAN Remote Client inventory confirms actual port $eplanPort (process: $($discoveredServer.ProcessId))." -ForegroundColor Green
+                        }
+                    }
+                }
+                catch {
+                    Write-Host "EPLAN Remote Client inventory is not ready yet: $($_.Exception.GetBaseException().Message)" -ForegroundColor DarkGray
+                }
+                $nextInventoryCheck = (Get-Date).AddSeconds(5)
+            }
+
             $remotePortOpen = Test-TcpPort '127.0.0.1' $eplanPort
             if ($remotePortOpen) { break }
         } while ((Get-Date) -lt $startupDeadline)
