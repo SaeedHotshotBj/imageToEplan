@@ -86,6 +86,57 @@ function Get-EplanBin([string]$ExistingPath) {
     }
     return (Resolve-Path -LiteralPath $selected).Path
 }
+function Get-ActiveEplanRemoteServer([string]$EplanBin) {
+    $remoteClientDll = Join-Path $EplanBin 'Eplan.EplApi.RemoteClientu.dll'
+    if (!(Test-Path -LiteralPath $remoteClientDll -PathType Leaf)) {
+        throw "EPLAN Remote Client DLL not found: $remoteClientDll"
+    }
+
+    $client = $null
+    try {
+        $remoteAssembly = [Reflection.Assembly]::LoadFrom($remoteClientDll)
+        $clientType = $remoteAssembly.GetType('Eplan.EplApi.RemoteClient.EplanRemoteClient', $true)
+        $client = [Activator]::CreateInstance($clientType)
+        $getActive = $clientType.GetMethod('GetActiveEplanServersOnLocalMachine')
+        if ($null -eq $getActive) {
+            throw 'EplanRemoteClient.GetActiveEplanServersOnLocalMachine was not found.'
+        }
+        $args = New-Object object[] 1
+        $args[0] = $null
+        [void]$getActive.Invoke($client, $args)
+        $servers = $args[0]
+
+        $expectedBin = [IO.Path]::GetFullPath($EplanBin).TrimEnd('\\')
+        $matches = @()
+        foreach ($server in $servers) {
+            $serverPath = [string]$server.EplanPath
+            if ([string]::IsNullOrWhiteSpace($serverPath)) { continue }
+            $serverBin = [IO.Path]::GetFullPath((Split-Path -Parent $serverPath)).TrimEnd('\\')
+            if ([string]::Equals($expectedBin, $serverBin, [StringComparison]::OrdinalIgnoreCase)) {
+                $port = [int]$server.ServerPort
+                if ($port -gt 0 -and $port -le 65535) {
+                    $matches += [pscustomobject]@{
+                        EplanPath = $serverPath
+                        ServerPort = $port
+                        ServerName = [string]$server.ServerName
+                        ProcessId = [int]$server.EplanProcessID
+                    }
+                }
+            }
+        }
+        if ($matches.Count -gt 1) {
+            throw "More than one active EPLAN Remote Server matches '$EplanBin'. Close duplicate EPLAN sessions so the target is unambiguous."
+        }
+        if ($matches.Count -eq 1) { return $matches[0] }
+        return $null
+    }
+    finally {
+        if ($null -ne $client) {
+            try { $client.Dispose() } catch { }
+        }
+    }
+}
+
 function Start-EplanAsRemoteServer([string]$EplanBin) {
     $remoteClientDll = Join-Path $EplanBin 'Eplan.EplApi.RemoteClientu.dll'
     if (!(Test-Path -LiteralPath $remoteClientDll -PathType Leaf)) {
@@ -264,11 +315,20 @@ try {
         $runningPaths = @($allEplanProcesses | ForEach-Object { if ($_.ExecutablePath) { [string]$_.ExecutablePath } else { '[path unavailable]' } }) -join '; '
         throw "Another EPLAN installation is already running. This package selected '$eplanBin' but found: $runningPaths. Close the other EPLAN instance or select its matching API Bin folder. The launcher will not connect to an ambiguous EPLAN process."
     }
-    $remotePortOpen = Test-TcpPort '127.0.0.1' $eplanPort
-    if ($eplanProcesses.Count -gt 0 -and !$remotePortOpen) {
-        throw "EPLAN is already open from '$eplanBin', but its Remote Client server is not listening on port $eplanPort. Save your work, close every EPLAN window completely, then run RUN.bat again. The launcher must start EPLAN through EplanRemoteClient.StartEplan; it will not kill or restart an active EPLAN session automatically."
+    # Query EPLAN's own registry-backed Remote Client inventory first. The active
+    # server port can differ from the default 49155, so never infer it from a guess.
+    $activeRemoteServer = Get-ActiveEplanRemoteServer $eplanBin
+    if ($null -ne $activeRemoteServer) {
+        $eplanPort = [int]$activeRemoteServer.ServerPort
+        $bridgeCfg.eplanPort = $eplanPort
+        Write-Host "Found existing EPLAN Remote Server on port $eplanPort (process: $($activeRemoteServer.ProcessId))." -ForegroundColor Green
     }
-    if ($eplanProcesses.Count -eq 0 -and !$remotePortOpen) {
+
+    $remotePortOpen = Test-TcpPort '127.0.0.1' $eplanPort
+    if ($eplanProcesses.Count -gt 0 -and $null -eq $activeRemoteServer -and !$remotePortOpen) {
+        throw "EPLAN is already open from '$eplanBin', but EPLAN reports no active Remote Server and port $eplanPort is not listening. Save your work, close every EPLAN window completely, then run RUN.bat again. The launcher will not kill or restart an active EPLAN session automatically."
+    }
+    if ($eplanProcesses.Count -eq 0 -and $null -eq $activeRemoteServer) {
         $startedServer = Start-EplanAsRemoteServer $eplanBin
         $eplanPort = [int]$startedServer.ServerPort
         if ($eplanPort -lt 1 -or $eplanPort -gt 65535) {
@@ -287,6 +347,9 @@ try {
         if (!$remotePortOpen) {
             throw "EPLAN was started through Remote Client API from '$($startedServer.EplanPath)' and returned port $eplanPort, but that port did not become available within 180 seconds. Inspect EPLAN startup dialogs and RUN-ALL.log."
         }
+    }
+    if ($null -ne $activeRemoteServer -and !$remotePortOpen) {
+        throw "EPLAN reports an active Remote Server on port $eplanPort, but the port is not accepting TCP connections. Inspect EPLAN state before continuing."
     }
     if ($remotePortOpen) {
         Write-Host "EPLAN Remote Client is listening on port $eplanPort." -ForegroundColor Green
