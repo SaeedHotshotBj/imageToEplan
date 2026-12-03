@@ -483,8 +483,44 @@ try {
         & $py.Source -3 -m venv $venv
         if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $venvPython)) { throw 'Could not create api\.venv. Check the Python installation.' }
     }
-    & $venvPython -m pip install --disable-pip-version-check --retries 10 --timeout 120 --prefer-binary -r (Join-Path $ApiRoot 'requirements.txt')
-    if ($LASTEXITCODE -ne 0) { throw 'Installing Python API dependencies failed. Check internet access and pip.' }
+    $requirementsFile = Join-Path $ApiRoot 'requirements.txt'
+    $pipInstallSucceeded = $false
+    $pipPrimaryArgs = @(
+        '-m','pip','install','--disable-pip-version-check',
+        '--retries','2','--timeout','45','--prefer-binary',
+        '-r',$requirementsFile
+    )
+    Write-Host 'Installing API packages from the default Python package index...' -ForegroundColor Cyan
+    & $venvPython @pipPrimaryArgs
+    $pipInstallSucceeded = ($LASTEXITCODE -eq 0)
+
+    if (!$pipInstallSucceeded) {
+        # Some networks can reach the PyPI index but time out on files.pythonhosted.org.
+        # Retry the same requirements using independent package mirrors.
+        $pipMirrors = @(
+            [pscustomobject]@{ Name = 'Tsinghua PyPI mirror'; Url = 'https://pypi.tuna.tsinghua.edu.cn/simple' },
+            [pscustomobject]@{ Name = 'Aliyun PyPI mirror'; Url = 'https://mirrors.aliyun.com/pypi/simple/' }
+        )
+        foreach ($mirror in $pipMirrors) {
+            Write-Host "Default package index failed. Retrying through $($mirror.Name)..." -ForegroundColor Yellow
+            $pipMirrorArgs = @(
+                '-m','pip','install','--disable-pip-version-check',
+                '--retries','4','--timeout','90','--prefer-binary',
+                '--index-url',$mirror.Url,
+                '-r',$requirementsFile
+            )
+            & $venvPython @pipMirrorArgs
+            if ($LASTEXITCODE -eq 0) {
+                $pipInstallSucceeded = $true
+                Write-Host "Python API dependencies installed through $($mirror.Name)." -ForegroundColor Green
+                break
+            }
+        }
+    }
+
+    if (!$pipInstallSucceeded) {
+        throw 'Installing Python API dependencies failed on the default index and the configured mirrors. Check internet/proxy access to Python package indexes, then re-run RUN.bat.'
+    }
 
     if (Test-TcpPort '127.0.0.1' $ApiPort) {
         try {
