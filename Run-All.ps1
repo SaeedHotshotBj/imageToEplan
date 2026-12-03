@@ -86,6 +86,65 @@ function Get-EplanBin([string]$ExistingPath) {
     }
     return (Resolve-Path -LiteralPath $selected).Path
 }
+function Start-EplanAsRemoteServer([string]$EplanBin) {
+    $remoteClientDll = Join-Path $EplanBin 'Eplan.EplApi.RemoteClientu.dll'
+    if (!(Test-Path -LiteralPath $remoteClientDll -PathType Leaf)) {
+        throw "EPLAN Remote Client DLL not found: $remoteClientDll"
+    }
+
+    try {
+        $remoteAssembly = [Reflection.Assembly]::LoadFrom($remoteClientDll)
+        $clientType = $remoteAssembly.GetType('Eplan.EplApi.RemoteClient.EplanRemoteClient', $true)
+        $client = [Activator]::CreateInstance($clientType)
+
+        $getInstalled = $clientType.GetMethod('GetInstalledEplanVersionsOnLocalMachine')
+        if ($null -eq $getInstalled) {
+            throw 'EplanRemoteClient.GetInstalledEplanVersionsOnLocalMachine was not found.'
+        }
+        $installedArgs = New-Object object[] 1
+        $installedArgs[0] = $null
+        [void]$getInstalled.Invoke($client, $installedArgs)
+        $installedVersions = $installedArgs[0]
+
+        $expectedBin = [IO.Path]::GetFullPath($EplanBin).TrimEnd('\\')
+        $selected = $null
+        $foundPaths = @()
+        foreach ($version in $installedVersions) {
+            $candidatePath = [string]$version.EplanPath
+            if ([string]::IsNullOrWhiteSpace($candidatePath)) { continue }
+            $foundPaths += $candidatePath
+            if (!(Test-Path -LiteralPath $candidatePath -PathType Leaf)) { continue }
+            $candidateBin = [IO.Path]::GetFullPath((Split-Path -Parent $candidatePath)).TrimEnd('\\')
+            if ([string]::Equals($expectedBin, $candidateBin, [StringComparison]::OrdinalIgnoreCase)) {
+                $selected = $version
+                break
+            }
+        }
+        if ($null -eq $selected) {
+            $list = if ($foundPaths.Count -gt 0) { $foundPaths -join '; ' } else { '[no installed EPLAN versions returned by API]' }
+            throw "The EPLAN API did not report an installed server executable inside '$EplanBin'. Detected paths: $list"
+        }
+
+        $startMethod = $clientType.GetMethod('StartEplan', [Type[]]@([string]))
+        if ($null -eq $startMethod) {
+            throw 'EplanRemoteClient.StartEplan(string) was not found in the installed EPLAN API.'
+        }
+        Write-Host "Starting EPLAN through the official Remote Client API: $($selected.EplanPath)" -ForegroundColor Yellow
+        $serverInfo = $startMethod.Invoke($client, [object[]]@([string]$selected.EplanPath))
+        if ($null -eq $serverInfo) {
+            throw 'EplanRemoteClient.StartEplan returned no server information.'
+        }
+
+        # Keep the starter client alive for the lifetime of this launcher process.
+        $script:EplanStarterClient = $client
+        return [string]$selected.EplanPath
+    }
+    catch {
+        $root = $_.Exception.GetBaseException()
+        throw "EPLAN Remote Client could not start the selected EPLAN installation as a remoting server. $($root.Message)"
+    }
+}
+
 function Get-CSharpCompiler {
     $paths = @(
         (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
@@ -169,7 +228,7 @@ try {
     Write-Host "Package folder: $PackageRoot" -ForegroundColor Gray
     Write-Step '1/8 - Check EPLAN and source files'
     $eplanProcesses = @(Get-Process -Name 'Eplan','W3u' -ErrorAction SilentlyContinue)
-    if ($eplanProcesses.Count -eq 0) { Write-Host 'EPLAN is not running yet; the launcher will try to start it from the selected Bin folder.' -ForegroundColor Yellow }
+    if ($eplanProcesses.Count -eq 0) { Write-Host 'EPLAN is not running yet; the launcher will start it through the EPLAN Remote Client API.' -ForegroundColor Yellow }
     foreach ($path in @($BridgeSourcePath,$AddInSource,(Join-Path $BridgeRoot 'App.config'),(Join-Path $BridgeRoot 'bridge.config.template.json'),(Join-Path $ApiRoot 'app\main.py'),(Join-Path $PackageRoot 'web\index.html'))) {
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required package file not found: $path" }
     }
@@ -182,27 +241,34 @@ try {
     $eplanBin = Get-EplanBin ([string]$bridgeCfg.eplanBin)
     $allEplanProcesses = Get-EplanProcessInventory
     $eplanProcesses = Get-EplanProcessesForBin $eplanBin
+    $listenPort = if ($bridgeCfg.listenPort) { [int]$bridgeCfg.listenPort } else { $BridgePort }
+    $eplanPort = if ($bridgeCfg.eplanPort) { [int]$bridgeCfg.eplanPort } else { 49155 }
     if ($allEplanProcesses.Count -gt 0 -and $eplanProcesses.Count -eq 0) {
         $runningPaths = @($allEplanProcesses | ForEach-Object { if ($_.ExecutablePath) { [string]$_.ExecutablePath } else { '[path unavailable]' } }) -join '; '
         throw "Another EPLAN installation is already running. This package selected '$eplanBin' but found: $runningPaths. Close the other EPLAN instance or select its matching API Bin folder. The launcher will not connect to an ambiguous EPLAN process."
     }
-    if ($eplanProcesses.Count -eq 0) {
-        $eplanExe = @((Join-Path $eplanBin 'W3u.exe'), (Join-Path $eplanBin 'Eplan.exe')) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-        if (!$eplanExe) { throw "EPLAN process is not running and neither W3u.exe nor Eplan.exe was found in $eplanBin. Start EPLAN manually and run again." }
-        Write-Host "Starting EPLAN: $eplanExe" -ForegroundColor Yellow
-        Start-Process -FilePath $eplanExe -WorkingDirectory $eplanBin | Out-Null
+    $remotePortOpen = Test-TcpPort '127.0.0.1' $eplanPort
+    if ($eplanProcesses.Count -gt 0 -and !$remotePortOpen) {
+        throw "EPLAN is already open from '$eplanBin', but its Remote Client server is not listening on port $eplanPort. Save your work, close every EPLAN window completely, then run RUN.bat again. The launcher must start EPLAN through EplanRemoteClient.StartEplan; it will not kill or restart an active EPLAN session automatically."
+    }
+    if ($eplanProcesses.Count -eq 0 -and !$remotePortOpen) {
+        $startedEplanPath = Start-EplanAsRemoteServer $eplanBin
         $startupDeadline = (Get-Date).AddSeconds(180)
         do {
             Start-Sleep -Seconds 2
             $eplanProcesses = Get-EplanProcessesForBin $eplanBin
-            if ($eplanProcesses.Count -gt 0) { break }
+            $remotePortOpen = Test-TcpPort '127.0.0.1' $eplanPort
+            if ($remotePortOpen) { break }
         } while ((Get-Date) -lt $startupDeadline)
-        if ($eplanProcesses.Count -eq 0) { throw 'EPLAN did not start from the selected Bin directory within 180 seconds. Start it manually and inspect its startup dialogs.' }
+        if (!$remotePortOpen) {
+            throw "EPLAN was started through Remote Client API from '$startedEplanPath', but port $eplanPort did not become available within 180 seconds. Inspect EPLAN startup dialogs and RUN-ALL.log."
+        }
+    }
+    if ($remotePortOpen) {
+        Write-Host "EPLAN Remote Client is listening on port $eplanPort." -ForegroundColor Green
     }
     $bridgeToken = [string]$bridgeCfg.token
     if ($bridgeToken.Length -lt 32) { $bridgeToken = New-Token }
-    $listenPort = if ($bridgeCfg.listenPort) { [int]$bridgeCfg.listenPort } else { $BridgePort }
-    $eplanPort = if ($bridgeCfg.eplanPort) { [int]$bridgeCfg.eplanPort } else { 49155 }
     if ($listenPort -ne $BridgePort) { throw "This package expects Bridge listenPort=$BridgePort; current config says $listenPort. Change Bridge\bin\bridge.config.json only if you also change API config." }
     if ($null -eq $bridgeCfg.PSObject.Properties['imageProjectAddinPath']) {
         $bridgeCfg | Add-Member -NotePropertyName 'imageProjectAddinPath' -NotePropertyValue '' -Force
