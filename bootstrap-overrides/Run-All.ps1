@@ -317,7 +317,17 @@ try {
     }
     # Query EPLAN's own registry-backed Remote Client inventory first. The active
     # server port can differ from the default 49155, so never infer it from a guess.
-    $activeRemoteServer = Get-ActiveEplanRemoteServer $eplanBin
+    $activeRemoteServer = $null
+    if ($eplanProcesses.Count -gt 0) {
+        # Only query EPLAN's registry-backed Remote Client inventory when the
+        # selected EPLAN installation is already running. A cold start has no
+        # active server to discover, and some stale registry records can contain
+        # malformed paths that make the vendor API throw "Illegal characters in path".
+        $activeRemoteServer = Get-ActiveEplanRemoteServer $eplanBin
+    }
+    else {
+        Write-Host 'No EPLAN process is running; skipping active-server discovery before a clean Remote Client startup.' -ForegroundColor Gray
+    }
     if ($null -ne $activeRemoteServer) {
         $eplanPort = [int]$activeRemoteServer.ServerPort
         $bridgeCfg.eplanPort = $eplanPort
