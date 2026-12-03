@@ -483,7 +483,7 @@ try {
         & $py.Source -3 -m venv $venv
         if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $venvPython)) { throw 'Could not create api\.venv. Check the Python installation.' }
     }
-    & $venvPython -m pip install --disable-pip-version-check --retries 10 --resume-retries 10 --timeout 120 --prefer-binary -r (Join-Path $ApiRoot 'requirements.txt')
+    & $venvPython -m pip install --disable-pip-version-check --retries 10 --timeout 120 --prefer-binary -r (Join-Path $ApiRoot 'requirements.txt')
     if ($LASTEXITCODE -ne 0) { throw 'Installing Python API dependencies failed. Check internet access and pip.' }
 
     if (Test-TcpPort '127.0.0.1' $ApiPort) {
