@@ -1,0 +1,7 @@
+{
+  "eplanBin": "C:\\Program Files\\EPLAN\\Platform\\2.9.4\\Bin",
+  "eplanPort": 49152,
+  "listenPort": 8765,
+  "token": "REPLACE_WITH_RANDOM_SECRET",
+  "imageProjectAddinPath": ""
+}
