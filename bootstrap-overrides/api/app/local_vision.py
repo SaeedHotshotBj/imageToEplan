@@ -168,13 +168,23 @@ def analyze_image_file(
         blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
         cv2.THRESH_BINARY_INV, odd_block, 11,
     )
-    edges = cv2.Canny(enhanced, 45, 140, apertureSize=3)
+    edges = cv2.Canny(enhanced, 55, 160, apertureSize=3)
 
-    min_line_length = max(18, int(min(processed_width, processed_height) * 0.018))
-    max_line_gap = max(4, int(min(processed_width, processed_height) * 0.006))
+    # Keep page borders and the usual bottom title-block band out of geometric
+    # candidates. OCR still runs on the full page; the original image is never cropped.
+    roi_left = int(round(processed_width * 0.04))
+    roi_top = int(round(processed_height * 0.06))
+    roi_right = int(round(processed_width * 0.96))
+    roi_bottom = int(round(processed_height * 0.875))
+    if roi_right - roi_left < 64 or roi_bottom - roi_top < 64:
+        roi_left, roi_top, roi_right, roi_bottom = 0, 0, processed_width, processed_height
+    geometry_edges = edges[roi_top:roi_bottom, roi_left:roi_right]
+
+    min_line_length = max(24, int(min(processed_width, processed_height) * 0.03))
+    max_line_gap = max(5, int(min(processed_width, processed_height) * 0.008))
     hough = cv2.HoughLinesP(
-        edges, 1, np.pi / 180.0,
-        threshold=max(20, int(min(processed_width, processed_height) * 0.025)),
+        geometry_edges, 1, np.pi / 180.0,
+        threshold=max(28, int(min(processed_width, processed_height) * 0.04)),
         minLineLength=min_line_length,
         maxLineGap=max_line_gap,
     )
@@ -183,11 +193,22 @@ def analyze_image_file(
     if hough is not None:
         for raw in hough[:, 0, :]:
             x1, y1, x2, y2 = [int(value) for value in raw]
+            x1 += roi_left
+            x2 += roi_left
+            y1 += roi_top
+            y2 += roi_top
             dx, dy = x2 - x1, y2 - y1
             length = math.hypot(dx, dy)
             if length < min_line_length:
                 continue
             angle = _normal_angle(dx, dy)
+            # Guard against residual page-frame and title-block rules at the ROI edges.
+            margin = max(2, int(min(processed_width, processed_height) * 0.004))
+            if ((x1 < roi_left + margin and x2 < roi_left + margin) or
+                (x1 > roi_right - margin and x2 > roi_right - margin) or
+                (y1 < roi_top + margin and y2 < roi_top + margin) or
+                (y1 > roi_bottom - margin and y2 > roi_bottom - margin)):
+                continue
             internal_lines.append((x1, y1, x2, y2, length, angle))
     internal_lines.sort(key=lambda item: item[4], reverse=True)
     internal_lines = internal_lines[:MAX_LINE_CANDIDATES]
@@ -202,8 +223,8 @@ def analyze_image_file(
         "verified": False,
     } for item in internal_lines]
 
-    horizontal = [item for item in internal_lines if abs(item[5]) <= 10.0]
-    vertical = [item for item in internal_lines if abs(item[5]) >= 80.0]
+    horizontal = [item for item in internal_lines if abs(item[5]) <= 8.0]
+    vertical = [item for item in internal_lines if abs(item[5]) >= 82.0]
     intersections: list[tuple[int, int]] = []
     seen_intersections: set[tuple[int, int]] = set()
     tolerance = max(3, int(min(processed_width, processed_height) * 0.003))
@@ -216,7 +237,7 @@ def analyze_image_file(
             vy_min, vy_max = sorted((vy1, vy2))
             vx = int(round((vx1 + vx2) / 2.0))
             if hx_min - tolerance <= vx <= hx_max + tolerance and vy_min - tolerance <= hy <= vy_max + tolerance:
-                key = (int(round(vx / 4.0) * 4), int(round(hy / 4.0) * 4))
+                key = (int(round(vx / 5.0) * 5), int(round(hy / 5.0) * 5))
                 if key not in seen_intersections:
                     seen_intersections.add(key)
                     intersections.append((vx, hy))
@@ -233,19 +254,26 @@ def analyze_image_file(
         "message": "Image geometry alone cannot determine whether this crossing is electrically connected.",
     } for x, y in intersections]
 
-    contours, _ = cv2.findContours(threshold, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    # Group nearby glyphs into region proposals instead of treating each character
+    # contour as a separate object. These remain unclassified, unverified candidates.
+    region_mask = threshold[roi_top:roi_bottom, roi_left:roi_right]
+    region_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 5))
+    grouped_regions = cv2.morphologyEx(region_mask, cv2.MORPH_CLOSE, region_kernel, iterations=1)
+    contours, _ = cv2.findContours(grouped_regions, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     region_items: list[dict[str, Any]] = []
-    min_area = max(90, int(processed_width * processed_height * 0.000015))
+    min_area = max(180, int(processed_width * processed_height * 0.00012))
     max_area = int(processed_width * processed_height * 0.04)
     for contour in sorted(contours, key=cv2.contourArea, reverse=True):
         x, y, width, height = cv2.boundingRect(contour)
+        x += roi_left
+        y += roi_top
         area = width * height
         if area < min_area or area > max_area:
             continue
-        if width < 8 or height < 8:
+        if width < 12 or height < 9:
             continue
         ratio = width / float(height)
-        if ratio > 12.0 or ratio < 0.08:
+        if ratio > 18.0 or ratio < 0.05:
             continue
         region_items.append({
             "xPx": round(x / scale, 2),
@@ -313,6 +341,14 @@ def analyze_image_file(
                 "confidence": deskew_confidence,
                 "supportingLineCount": len(deskew_angles),
                 "applied": False,
+            },
+            "geometryAnalysisRegionPx": {
+                "left": round(roi_left / scale, 2),
+                "top": round(roi_top / scale, 2),
+                "right": round(roi_right / scale, 2),
+                "bottom": round(roi_bottom / scale, 2),
+                "coordinateFrame": "original-image-pixels",
+                "note": "Page frame and bottom title-block band are excluded from geometric candidates only; source image and full-page OCR remain unchanged.",
             },
         },
         "lineSegments": line_items,
