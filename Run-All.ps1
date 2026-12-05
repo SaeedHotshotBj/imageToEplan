@@ -87,48 +87,48 @@ function Get-EplanBin([string]$ExistingPath) {
     return (Resolve-Path -LiteralPath $selected).Path
 }
 function Get-EplanExecutablePath([string]$EplanPath) {
-    # EPLAN Remote Client may return a launch command, not just a path:
-    # "C:\Program Files\EPLAN\...\Eplan.exe" /Variant:"Electric P8"
-    # Extract only the executable for filesystem comparison. Keep the original
-    # EplanPath value for StartEplan so its variant arguments are preserved.
+    # EPLAN may return a launch command containing an executable path plus arguments.
+    # Extract the executable for path matching, but preserve the original command for StartEplan.
     if ([string]::IsNullOrWhiteSpace($EplanPath)) { return '' }
     $value = $EplanPath.Trim()
     $executable = ''
-    if ($value -match '^"(?<exe>[^"]+\.exe)"(?:\s+.*)?
+    if ($value.StartsWith([string][char]34)) {
+        $closingQuote = $value.IndexOf([char]34, 1)
+        if ($closingQuote -gt 1) { $executable = $value.Substring(1, $closingQuote - 1) }
+    }
+    else {
+        $exeMarker = $value.IndexOf('.exe', [StringComparison]::OrdinalIgnoreCase)
+        if ($exeMarker -ge 0) { $executable = $value.Substring(0, $exeMarker + 4).Trim() }
+    }
+    if ([string]::IsNullOrWhiteSpace($executable)) { return '' }
+    try { return [IO.Path]::GetFullPath($executable) } catch { return '' }
+}
+
+function Get-ActiveEplanRemoteServer([string]$EplanBin) {
     $remoteClientDll = Join-Path $EplanBin 'Eplan.EplApi.RemoteClientu.dll'
     if (!(Test-Path -LiteralPath $remoteClientDll -PathType Leaf)) {
         throw "EPLAN Remote Client DLL not found: $remoteClientDll"
     }
-
-    # Match the Remote Client inventory to the actual Windows process ID.
-    # EplanServerData.EplanPath / registry EplanFullPath may contain command-line
-    # arguments (and quotes), so treating that whole value as a filesystem path
-    # is unsafe and can produce "Illegal characters in path".
     $expectedProcessIds = @(
         Get-EplanProcessesForBin $EplanBin | ForEach-Object { [int]$_.ProcessId }
     )
     if ($expectedProcessIds.Count -eq 0) { return $null }
-
     $client = $null
     try {
         $remoteAssembly = [Reflection.Assembly]::LoadFrom($remoteClientDll)
         $clientType = $remoteAssembly.GetType('Eplan.EplApi.RemoteClient.EplanRemoteClient', $true)
         $client = [Activator]::CreateInstance($clientType)
         $getActive = $clientType.GetMethod('GetActiveEplanServersOnLocalMachine')
-        if ($null -eq $getActive) {
-            throw 'EplanRemoteClient.GetActiveEplanServersOnLocalMachine was not found.'
-        }
+        if ($null -eq $getActive) { throw 'EplanRemoteClient.GetActiveEplanServersOnLocalMachine was not found.' }
         $invokeArgs = New-Object object[] 1
         $invokeArgs[0] = $null
         [void]$getActive.Invoke($client, $invokeArgs)
         $servers = $invokeArgs[0]
-
         $matches = @()
         foreach ($server in $servers) {
             $serverProcessId = 0
             try { $serverProcessId = [int]$server.EplanProcessID } catch { }
             if ($serverProcessId -le 0 -or $expectedProcessIds -notcontains $serverProcessId) { continue }
-
             $port = [int]$server.ServerPort
             if ($port -gt 0 -and $port -le 65535) {
                 $matches += [pscustomobject]@{
@@ -146,9 +146,7 @@ function Get-EplanExecutablePath([string]$EplanPath) {
         return $null
     }
     finally {
-        if ($null -ne $client) {
-            try { $client.Dispose() } catch { }
-        }
+        if ($null -ne $client) { try { $client.Dispose() } catch { } }
     }
 }
 
