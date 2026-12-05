@@ -186,10 +186,11 @@ def clean_name(value: str) -> str:
 
 
 def validate_model_local(model: Any, image_files: set[str]) -> list[str]:
-    """Strictly validate the reviewed engineering model before EPLAN is called.
+    """Validate reviewed drawing objects and explicit pin-to-pin connection routes.
 
-    This is deliberately not an image recognizer. Electrical connectivity remains
-    rejected until a pin-to-pin writer is implemented and tested against EPLAN 2022.
+    This function does not infer symbols or connectivity from pixels. Every native
+    connection must identify two symbol IDs, zero-based graphical pin indices,
+    verified confidence and a route whose waypoints are reviewed engineering data.
     """
     errors: list[str] = []
     if not isinstance(model, dict):
@@ -244,6 +245,7 @@ def validate_model_local(model: Any, image_files: set[str]) -> list[str]:
                 page_arrays[field_name] = field_value
                 if len(field_value) > 5000:
                     errors.append(f"Page {number}: {field_name} cannot contain more than 5000 items")
+        symbol_ids: set[str] = set()
         for symbol in page_arrays["symbols"]:
             if not isinstance(symbol, dict):
                 errors.append(f"Page {number}: invalid symbol entry")
@@ -254,6 +256,17 @@ def validate_model_local(model: Any, image_files: set[str]) -> list[str]:
             confidence = symbol.get("confidence")
             if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not (0.90 <= float(confidence) <= 1.0):
                 errors.append(f"Page {number}: symbol {tag} confidence must be a number from 0.90 to 1.00")
+            symbol_id = symbol.get("id")
+            if symbol_id is not None:
+                if not isinstance(symbol_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", symbol_id):
+                    errors.append(f"Page {number}: symbol {tag} id must be a safe identifier of 1-128 characters")
+                elif symbol_id in symbol_ids:
+                    errors.append(f"Page {number}: duplicate symbol id {symbol_id}")
+                else:
+                    symbol_ids.add(symbol_id)
+            rotation = symbol.get("rotationDeg", 0)
+            if isinstance(rotation, bool) or not isinstance(rotation, int) or rotation not in (0, 90, 180, 270):
+                errors.append(f"Page {number}: symbol {tag} rotationDeg must be 0, 90, 180 or 270")
             for field in ("library", "symbol", "deviceTag"):
                 value = symbol.get(field)
                 if not isinstance(value, str) or not value.strip() or len(value) > 255:
@@ -280,8 +293,51 @@ def validate_model_local(model: Any, image_files: set[str]) -> list[str]:
                 errors.append(f"Page {number}: heightMm must be a number >0 and <=50")
             if not finite_coord(text_item.get("xMm")) or not finite_coord(text_item.get("yMm")):
                 errors.append(f"Page {number}: text coordinates are invalid")
-        if page_arrays["connections"]:
-            errors.append(f"Page {number}: electrical connections are not enabled in this writer; no guessed wires will be created")
+        for connection_index, connection in enumerate(page_arrays["connections"], start=1):
+            if not isinstance(connection, dict):
+                errors.append(f"Page {number}: connection entry {connection_index} must be an object")
+                continue
+            connection_id = connection.get("id", f"connection-{connection_index}")
+            if not isinstance(connection_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", connection_id):
+                errors.append(f"Page {number}: connection {connection_index} id must be a safe identifier of 1-128 characters")
+            if connection.get("verified") is not True:
+                errors.append(f"Page {number}: connection {connection_id} is not marked verified")
+            confidence = connection.get("confidence")
+            if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not (0.90 <= float(confidence) <= 1.0):
+                errors.append(f"Page {number}: connection {connection_id} confidence must be a number from 0.90 to 1.00")
+
+            def validate_endpoint(endpoint: Any, label: str) -> tuple[str | None, int | None]:
+                if not isinstance(endpoint, dict):
+                    errors.append(f"Page {number}: connection {connection_id} {label} endpoint must be an object")
+                    return None, None
+                symbol_id = endpoint.get("symbolId")
+                pin_index = endpoint.get("pinIndex")
+                if not isinstance(symbol_id, str) or symbol_id not in symbol_ids:
+                    errors.append(f"Page {number}: connection {connection_id} {label} symbolId must reference a symbol on this page")
+                    symbol_id = None
+                if isinstance(pin_index, bool) or not isinstance(pin_index, int) or not (0 <= pin_index <= 1024):
+                    errors.append(f"Page {number}: connection {connection_id} {label} pinIndex must be a zero-based integer from 0 to 1024")
+                    pin_index = None
+                return symbol_id, pin_index
+
+            source_id, source_pin = validate_endpoint(connection.get("from"), "from")
+            target_id, target_pin = validate_endpoint(connection.get("to"), "to")
+            if source_id is not None and source_pin is not None and source_id == target_id and source_pin == target_pin:
+                errors.append(f"Page {number}: connection {connection_id} cannot connect a pin to itself")
+
+            waypoints = connection.get("waypoints", [])
+            if not isinstance(waypoints, list) or len(waypoints) > 998:
+                errors.append(f"Page {number}: connection {connection_id} waypoints must be an array with at most 998 points")
+                waypoints = []
+            previous = None
+            for point_index, point in enumerate(waypoints, start=1):
+                if not isinstance(point, dict) or not finite_coord(point.get("xMm")) or not finite_coord(point.get("yMm")):
+                    errors.append(f"Page {number}: connection {connection_id} waypoint {point_index} has invalid xMm/yMm")
+                    continue
+                current = (float(point["xMm"]), float(point["yMm"]))
+                if previous is not None and current == previous:
+                    errors.append(f"Page {number}: connection {connection_id} contains consecutive duplicate waypoints")
+                previous = current
         for line in page_arrays["graphicsLines"]:
             if not isinstance(line, dict) or line.get("verified") is not True:
                 errors.append(f"Page {number}: every graphical line needs explicit verification")
@@ -304,9 +360,9 @@ def validate_model_local(model: Any, image_files: set[str]) -> list[str]:
                 dimension = page.get(field_name)
                 if isinstance(dimension, bool) or not isinstance(dimension, int) or not (1 <= dimension <= 50000):
                     errors.append(f"Page {number}: {field_name} must be an integer from 1 to 50000")
-            if any(page_arrays[key] for key in ("symbols", "texts", "graphicsLines")):
-                errors.append(f"Page {number}: sourceImageOnly pages cannot contain unreviewed vector objects")
-        content_count = sum(len(page_arrays[key]) for key in ("symbols", "texts", "graphicsLines"))
+            if any(page_arrays[key] for key in ("symbols", "texts", "graphicsLines", "connections")):
+                errors.append(f"Page {number}: sourceImageOnly pages cannot contain vector objects or electrical connections")
+        content_count = sum(len(page_arrays[key]) for key in ("symbols", "texts", "graphicsLines", "connections"))
         if content_count == 0 and not source_image_only:
             errors.append(f"Page {number}: no analyzed drawing objects were supplied; an empty draft cannot be built as a schematic")
     return errors
@@ -337,6 +393,15 @@ def health() -> dict[str, Any]:
 @app.get("/v1/eplan/capabilities", dependencies=[Depends(require_auth)])
 def capabilities() -> dict[str, Any]:
     result = bridge_request("GET", "/image-project/capabilities", timeout=40)
+    if result.get("ok") is not True:
+        raise HTTPException(status_code=502, detail=result)
+    return result
+
+
+@app.get("/v1/eplan/symbol-pins", dependencies=[Depends(require_auth)])
+def eplan_symbol_pins() -> dict[str, Any]:
+    """Read the EPLAN-installed IEC_symbol/M3 pin geometry without modifying a project."""
+    result = bridge_request("GET", "/image-project/symbol-pins", timeout=60)
     if result.get("ok") is not True:
         raise HTTPException(status_code=502, detail=result)
     return result
