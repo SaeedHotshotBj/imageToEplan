@@ -139,12 +139,14 @@ internal static class ImageProjectWorkflow
             Function transientFunction = new Function();
             transientFunction.CreateTransient(project, variant);
             List<Dictionary<string, object>> functionPins = new List<Dictionary<string, object>>();
+            int mappedFunctionPinCount = 0;
             Pin[] logicalPins = transientFunction.Pins;
             if (logicalPins != null)
             {
                 foreach (Pin pin in logicalPins)
                 {
                     PinBase symbolPoint = pin == null ? null : pin.SymbolConnPoint;
+                    if (symbolPoint != null) mappedFunctionPinCount++;
                     PointD pinLocation = symbolPoint != null ? symbolPoint.Location : (pin == null ? new PointD(0, 0) : pin.Location);
                     functionPins.Add(new Dictionary<string, object> {
                         { "index", pin == null ? -1 : pin.Index },
@@ -161,20 +163,22 @@ internal static class ImageProjectWorkflow
             transientFunction.Dispose();
 
             bool foundPins = functionPins.Count > 0;
+            bool foundMappedPins = mappedFunctionPinCount > 0;
             Dictionary<string, object> result = new Dictionary<string, object> {
-                { "ok", foundPins }, { "stage", "read_only_symbol_pin_catalog" },
+                { "ok", foundPins && foundMappedPins }, { "stage", "read_only_symbol_pin_catalog" },
                 { "apiGeneration", "2.9" }, { "eplanVersion", "2022" },
                 { "projectName", project.ProjectName ?? "" },
                 { "library", libraryName }, { "symbol", symbolName }, { "variant", variantNumber },
-                { "functionPinCount", functionPins.Count }, { "functionPins", functionPins },
+                { "functionPinCount", functionPins.Count }, { "mappedFunctionPinCount", mappedFunctionPinCount }, { "functionPins", functionPins },
                 { "graphicalConnectionPointCount", graphicalPoints.Count }, { "graphicalConnectionPoints", graphicalPoints },
                 { "pinIndexContract", "Zero-based index into Function.Pins (logical function connection points). Each function pin must map to a graphical symbol connection point through Pin.SymbolConnPoint before it can be wired." },
                 { "readOnly", true },
                 { "note", "Function pin designations and mapping to the selected graphical symbol connection point are read from a transient EPLAN Function built from the installed SymbolVariant. No project objects are created or changed." }
             };
             if (!foundPins) result["error"] = "IEC_symbol/M3 variant 0 returned no logical Function.Pins.";
+            else if (!foundMappedPins) result["error"] = "IEC_symbol/M3 variant 0 has logical pins but none map to graphical symbol connection points.";
             WriteJson(outFile, result);
-            return foundPins;
+            return foundPins && foundMappedPins;
         }
         catch (Exception ex)
         {
