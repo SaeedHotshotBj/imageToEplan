@@ -159,6 +159,47 @@
                   ],
                   "default": 0,
                   "description": "Optional EPLAN API rotation angle in degrees (converted to radians); only quarter turns are supported."
+                },
+                "pinDesignations": {
+                  "type": "array",
+                  "maxItems": 1024,
+                  "description": "Verified logical function-pin designations. pinIndex is zero-based into Function.Pins; the Add-in writes FUNC_CONNECTIONDESIGNATION using the required one-based EPLAN property-list index.",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "pinIndex",
+                      "designation",
+                      "confidence",
+                      "verified"
+                    ],
+                    "properties": {
+                      "pinIndex": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 1024,
+                        "description": "Zero-based index into Function.Pins, not a graphical SymbolConnPoint index or printed terminal number."
+                      },
+                      "designation": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255,
+                        "description": "Verified logical function-pin designation, e.g. U, V, W or PE."
+                      },
+                      "confidence": {
+                        "type": "number",
+                        "minimum": 0.9,
+                        "maximum": 1
+                      },
+                      "verified": {
+                        "const": true
+                      },
+                      "reviewNote": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "additionalProperties": false
+                  }
                 }
               }
             }
@@ -286,7 +327,7 @@
                       "type": "integer",
                       "minimum": 0,
                       "maximum": 1024,
-                      "description": "Zero-based index into the installed EPLAN symbol variant graphical connection points."
+                      "description": "Zero-based index into the created EPLAN Function.Pins array (logical function connection points). The selected logical Pin must map to a graphical symbol point through Pin.SymbolConnPoint."
                     }
                   },
                   "additionalProperties": false
@@ -307,7 +348,7 @@
                       "type": "integer",
                       "minimum": 0,
                       "maximum": 1024,
-                      "description": "Zero-based index into the installed EPLAN symbol variant graphical connection points."
+                      "description": "Zero-based index into the created EPLAN Function.Pins array (logical function connection points). The selected logical Pin must map to a graphical symbol point through Pin.SymbolConnPoint."
                     }
                   },
                   "additionalProperties": false
