@@ -172,7 +172,7 @@ def analyze_image_file(
 
     # Keep page borders and the usual bottom title-block band out of geometric
     # candidates. OCR still runs on the full page; the original image is never cropped.
-    roi_left = int(round(processed_width * 0.04))
+    roi_left = int(round(processed_width * 0.065))
     roi_top = int(round(processed_height * 0.06))
     roi_right = int(round(processed_width * 0.96))
     roi_bottom = int(round(processed_height * 0.875))
@@ -203,7 +203,7 @@ def analyze_image_file(
                 continue
             angle = _normal_angle(dx, dy)
             # Guard against residual page-frame and title-block rules at the ROI edges.
-            margin = max(2, int(min(processed_width, processed_height) * 0.004))
+            margin = max(4, int(min(processed_width, processed_height) * 0.015))
             if ((x1 < roi_left + margin and x2 < roi_left + margin) or
                 (x1 > roi_right - margin and x2 > roi_right - margin) or
                 (y1 < roi_top + margin and y2 < roi_top + margin) or
@@ -298,7 +298,7 @@ def analyze_image_file(
         dp=1.2,
         minDist=max(28, int(minimum_side * 0.065)),
         param1=110,
-        param2=34,
+        param2=40,
         minRadius=minimum_radius,
         maxRadius=maximum_radius,
     )
