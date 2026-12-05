@@ -621,6 +621,22 @@ def _analyze_job_images(canonical: str, payload: dict[str, Any]) -> dict[str, An
 
         page_items = _analysis_page_numbers(images)
         requested_pages = payload.get("pages", [])
+        all_available_pages = {number for number, _item in page_items}
+        orientation_overrides = payload.get("orientationOverrides", {})
+        override_pages = {int(key) for key in orientation_overrides}
+        unknown_override_pages = sorted(override_pages - all_available_pages)
+        if unknown_override_pages:
+            raise HTTPException(
+                status_code=422,
+                detail="Orientation overrides reference pages not present in this Job: " + ", ".join(map(str, unknown_override_pages)),
+            )
+        if requested_pages:
+            unselected_override_pages = sorted(override_pages - set(requested_pages))
+            if unselected_override_pages:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Orientation overrides reference pages not selected for this analysis: " + ", ".join(map(str, unselected_override_pages)),
+                )
         if requested_pages:
             available = {number for number, _item in page_items}
             missing = sorted(set(requested_pages) - available)
@@ -661,6 +677,8 @@ def _analyze_job_images(canonical: str, payload: dict[str, Any]) -> dict[str, An
                 })
                 continue
             try:
+                orientation_overrides = payload.get("orientationOverrides", {})
+                override_value = orientation_overrides.get(str(page_number)) if isinstance(orientation_overrides, dict) else None
                 result = analyze_image_file(
                     source_path,
                     page_number=page_number,
@@ -668,6 +686,7 @@ def _analyze_job_images(canonical: str, payload: dict[str, Any]) -> dict[str, An
                     max_dimension=max_dimension,
                     run_ocr=run_ocr,
                     ocr_language=ocr_language,
+                    orientation_override_deg=override_value,
                 )
                 result["status"] = "completed"
                 page_reports.append(result)
@@ -700,6 +719,18 @@ def _analyze_job_images(canonical: str, payload: dict[str, Any]) -> dict[str, An
                 "pagesRequested": len(page_reports),
                 "pagesAnalyzed": completed,
                 "pagesFailed": failed,
+                "orientationCorrectionsApplied": sum(
+                    1 for item in page_reports
+                    if item.get("preprocessing", {}).get("orientationDetection", {}).get("appliedToAnalysis") is True
+                ),
+                "orientationUncertainPages": sum(
+                    1 for item in page_reports
+                    if item.get("preprocessing", {}).get("orientationDetection", {}).get("status") == "uncertain"
+                ),
+                "orientationManualOverrides": sum(
+                    1 for item in page_reports
+                    if item.get("preprocessing", {}).get("orientationDetection", {}).get("status") == "manual_override"
+                ),
                 "lineCandidates": sum(len(item.get("lineSegments", [])) for item in page_reports),
                 "junctionCandidates": sum(len(item.get("junctionCandidates", [])) for item in page_reports),
                 "circularShapeCandidates": sum(len((item.get("shapeAnalysis") or {}).get("circleCandidates", [])) for item in page_reports),
@@ -759,6 +790,17 @@ async def analyze_job(job_id: str, request: FastAPIRequest) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail="Every pages entry must be an integer from 1 to 9999.")
     if len(set(requested)) != len(requested):
         raise HTTPException(status_code=422, detail="pages cannot contain duplicate page numbers.")
+    orientation_overrides = payload.get("orientationOverrides", {})
+    if not isinstance(orientation_overrides, dict) or len(orientation_overrides) > 150:
+        raise HTTPException(status_code=422, detail="orientationOverrides must be an object with at most 150 page entries.")
+    normalized_overrides: dict[str, int] = {}
+    for page_key, rotation in orientation_overrides.items():
+        if not isinstance(page_key, str) or not re.fullmatch(r"[1-9][0-9]{0,3}", page_key):
+            raise HTTPException(status_code=422, detail="orientationOverrides keys must be page numbers encoded as strings from 1 to 9999.")
+        if isinstance(rotation, bool) or not isinstance(rotation, int) or rotation not in (-90, 0, 90, 180):
+            raise HTTPException(status_code=422, detail="orientationOverrides values must be one of -90, 0, 90, or 180.")
+        normalized_overrides[page_key] = rotation
+    payload["orientationOverrides"] = normalized_overrides
     result = await asyncio.to_thread(_analyze_job_images, canonical, payload)
     return result
 
