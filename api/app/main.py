@@ -621,6 +621,22 @@ def _analyze_job_images(canonical: str, payload: dict[str, Any]) -> dict[str, An
 
         page_items = _analysis_page_numbers(images)
         requested_pages = payload.get("pages", [])
+        all_available_pages = {number for number, _item in page_items}
+        orientation_overrides = payload.get("orientationOverrides", {})
+        override_pages = {int(key) for key in orientation_overrides}
+        unknown_override_pages = sorted(override_pages - all_available_pages)
+        if unknown_override_pages:
+            raise HTTPException(
+                status_code=422,
+                detail="Orientation overrides reference pages not present in this Job: " + ", ".join(map(str, unknown_override_pages)),
+            )
+        if requested_pages:
+            unselected_override_pages = sorted(override_pages - set(requested_pages))
+            if unselected_override_pages:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Orientation overrides reference pages not selected for this analysis: " + ", ".join(map(str, unselected_override_pages)),
+                )
         if requested_pages:
             available = {number for number, _item in page_items}
             missing = sorted(set(requested_pages) - available)
