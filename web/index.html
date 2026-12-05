@@ -279,6 +279,7 @@
       ' · ناموفق: ' + (summary.pagesFailed || 0) +
       ' · کاندیدای خط: ' + (summary.lineCandidates || 0) +
       ' · تقاطع احتمالی: ' + (summary.junctionCandidates || 0) +
+      ' · دایره/شکل: ' + (summary.circularShapeCandidates || 0) +
       ' · کاندیدای متن: ' + (summary.textCandidates || 0) +
       ' · اتصال تأییدشده: 0';
     $('analysisPreviews').replaceChildren();
@@ -306,7 +307,7 @@
         card.appendChild(img);
         const caption = document.createElement('small');
         caption.textContent = key === 'overlay'
-          ? 'Overlay: خطوط نارنجی، تقاطع‌های احتمالی و نواحی بنفش؛ همگی نیازمند بازبینی'
+          ? 'Overlay: خطوط آبی، تقاطع‌های نارنجی، نواحی بنفش و دایره‌های سبز؛ همه فقط کاندیدا و نیازمند بازبینی'
           : 'Clean: تصویر بهبود‌یافته برای بررسی جزئیات';
         card.appendChild(caption);
       }
