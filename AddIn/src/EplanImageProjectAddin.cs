@@ -88,7 +88,7 @@ internal static class ImageProjectWorkflow
                 { "supportedNativeObjects", new string[] { "SymbolReference/Function", "Text", "GraphicLine", "DynamicConnectionLine", "SourcePageImage" } },
                 { "electricalConnections", true },
                 { "connectionGeneration", "DynamicConnectionLine + Generate.Connections(Project)" },
-                { "connectionEndpointIndexing", "Zero-based index into Function.Pins (logical function connection points); each logical pin must map to a graphical symbol connection point through Pin.SymbolConnectionPoint." },
+                { "connectionEndpointIndexing", "Zero-based index into Function.Pins (logical function connection points); each logical pin must map to a graphical symbol connection point through Pin.SymbolConnPoint." },
                 { "notes", new string[] { "Only verified model objects are written.", "SourcePageImage mode places the original scan image on an EPLAN page as a raster reference.", "A raster reference page is not a vectorized schematic.", "GraphicLine remains decorative; native wires use DynamicConnectionLine and are regenerated through Generate.Connections(Project).", "Every native wire must identify two verified symbol IDs and zero-based pin indexes; waypoint geometry is not substituted for endpoint pins." } }
             };
             WriteJson(outFile, result);
@@ -144,13 +144,13 @@ internal static class ImageProjectWorkflow
             {
                 foreach (Pin pin in logicalPins)
                 {
-                    PinBase symbolPoint = pin == null ? null : pin.SymbolConnectionPoint;
+                    PinBase symbolPoint = pin == null ? null : pin.SymbolConnPoint;
                     PointD pinLocation = symbolPoint != null ? symbolPoint.Location : (pin == null ? new PointD(0, 0) : pin.Location);
                     functionPins.Add(new Dictionary<string, object> {
                         { "index", pin == null ? -1 : pin.Index },
                         { "name", pin == null ? "" : SafeString(pin.Name) },
                         { "designation", pin == null ? "" : SafeString(pin.Designation) },
-                        { "mappedToSymbolConnectionPoint", symbolPoint != null },
+                        { "mappedToSymbolConnPoint", symbolPoint != null },
                         { "symbolConnectionPointIndex", symbolPoint == null ? null : (object)symbolPoint.Index },
                         { "direction", symbolPoint == null ? "" : SafeString(symbolPoint.Direction) },
                         { "xRelativeMm", pin == null ? null : (object)pinLocation.X },
@@ -168,7 +168,7 @@ internal static class ImageProjectWorkflow
                 { "library", libraryName }, { "symbol", symbolName }, { "variant", variantNumber },
                 { "functionPinCount", functionPins.Count }, { "functionPins", functionPins },
                 { "graphicalConnectionPointCount", graphicalPoints.Count }, { "graphicalConnectionPoints", graphicalPoints },
-                { "pinIndexContract", "Zero-based index into Function.Pins (logical function connection points). Each function pin must map to a graphical symbol connection point through Pin.SymbolConnectionPoint before it can be wired." },
+                { "pinIndexContract", "Zero-based index into Function.Pins (logical function connection points). Each function pin must map to a graphical symbol connection point through Pin.SymbolConnPoint before it can be wired." },
                 { "readOnly", true },
                 { "note", "Function pin designations and mapping to the selected graphical symbol connection point are read from a transient EPLAN Function built from the installed SymbolVariant. No project objects are created or changed." }
             };
@@ -531,12 +531,12 @@ internal static class ImageProjectWorkflow
             {
                 foreach (Pin pin in pins)
                 {
-                    PinBase mappedPoint = pin == null ? null : pin.SymbolConnectionPoint;
+                    PinBase mappedPoint = pin == null ? null : pin.SymbolConnPoint;
                     result.Add(new Dictionary<string, object> {
                         { "index", pin == null ? -1 : pin.Index },
                         { "name", pin == null ? "" : SafeString(pin.Name) },
                         { "designation", pin == null ? "" : SafeString(pin.Designation) },
-                        { "mappedToSymbolConnectionPoint", mappedPoint != null },
+                        { "mappedToSymbolConnPoint", mappedPoint != null },
                         { "symbolConnectionPointIndex", mappedPoint == null ? null : (object)mappedPoint.Index }
                     });
                 }
@@ -556,8 +556,8 @@ internal static class ImageProjectWorkflow
         if (pins == null || pinIndex < 0 || pinIndex >= pins.Length)
             throw new InvalidDataException(label + ": pinIndex " + pinIndex + " is outside the actual logical Function.Pins range.");
         Pin pin = pins[pinIndex];
-        if (pin == null || pin.SymbolConnectionPoint == null)
-            throw new InvalidDataException(label + ": logical Function.Pins[" + pinIndex + "] has no SymbolConnectionPoint mapping.");
+        if (pin == null || pin.SymbolConnPoint == null)
+            throw new InvalidDataException(label + ": logical Function.Pins[" + pinIndex + "] has no SymbolConnPoint mapping.");
         return pin;
     }
 
@@ -565,7 +565,7 @@ internal static class ImageProjectWorkflow
     {
         Pin pin = GetFunctionPin(function, pinIndex, label);
         // A logical Function pin must map to a physical graphical point on the selected symbol variant.
-        PointD relative = pin.SymbolConnectionPoint.Location;
+        PointD relative = pin.SymbolConnPoint.Location;
         PointD insertion = function.Location;
         return new PointD(insertion.X + relative.X, insertion.Y + relative.Y);
     }
@@ -590,18 +590,18 @@ internal static class ImageProjectWorkflow
 
             bool forward = start.Equals(source) && end.Equals(target) &&
                            startPin.Index == sourcePinIndex && endPin.Index == targetPinIndex &&
-                           startPin.SymbolConnectionPoint != null && endPin.SymbolConnectionPoint != null &&
-                           startPin.SymbolConnectionPoint.Equals(expectedSourcePin.SymbolConnectionPoint) &&
-                           endPin.SymbolConnectionPoint.Equals(expectedTargetPin.SymbolConnectionPoint) &&
-                           startPoint.Equals(expectedSourcePin.SymbolConnectionPoint) &&
-                           endPoint.Equals(expectedTargetPin.SymbolConnectionPoint);
+                           startPin.SymbolConnPoint != null && endPin.SymbolConnPoint != null &&
+                           startPin.SymbolConnPoint.Equals(expectedSourcePin.SymbolConnPoint) &&
+                           endPin.SymbolConnPoint.Equals(expectedTargetPin.SymbolConnPoint) &&
+                           startPoint.Equals(expectedSourcePin.SymbolConnPoint) &&
+                           endPoint.Equals(expectedTargetPin.SymbolConnPoint);
             bool reverse = start.Equals(target) && end.Equals(source) &&
                            startPin.Index == targetPinIndex && endPin.Index == sourcePinIndex &&
-                           startPin.SymbolConnectionPoint != null && endPin.SymbolConnectionPoint != null &&
-                           startPin.SymbolConnectionPoint.Equals(expectedTargetPin.SymbolConnectionPoint) &&
-                           endPin.SymbolConnectionPoint.Equals(expectedSourcePin.SymbolConnectionPoint) &&
-                           startPoint.Equals(expectedTargetPin.SymbolConnectionPoint) &&
-                           endPoint.Equals(expectedSourcePin.SymbolConnectionPoint);
+                           startPin.SymbolConnPoint != null && endPin.SymbolConnPoint != null &&
+                           startPin.SymbolConnPoint.Equals(expectedTargetPin.SymbolConnPoint) &&
+                           endPin.SymbolConnPoint.Equals(expectedSourcePin.SymbolConnPoint) &&
+                           startPoint.Equals(expectedTargetPin.SymbolConnPoint) &&
+                           endPoint.Equals(expectedSourcePin.SymbolConnPoint);
             if (forward || reverse) return true;
         }
         return false;
@@ -786,9 +786,9 @@ internal static class ImageProjectWorkflow
                                 errors.Add("Page " + number + ": connection " + GetString(Get(connection, "id")) +
                                     " pinIndex " + pinIndex + " is outside the actual EPLAN logical Function.Pins range 0.." +
                                     (functionPins.Count - 1) + " for " + symbolId + ".");
-                            else if (!Convert.ToBoolean(functionPins[pinIndex]["mappedToSymbolConnectionPoint"], CultureInfo.InvariantCulture))
+                            else if (!Convert.ToBoolean(functionPins[pinIndex]["mappedToSymbolConnPoint"], CultureInfo.InvariantCulture))
                                 errors.Add("Page " + number + ": logical Function.Pins[" + pinIndex + "] of " + symbolId +
-                                    " has no SymbolConnectionPoint mapping; it cannot be wired by a graphical route.");
+                                    " has no SymbolConnPoint mapping; it cannot be wired by a graphical route.");
                         }
                     }
                 }
