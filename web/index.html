@@ -26,7 +26,7 @@
     <div id="connectionStatus" class="status">در انتظار اتصال</div>
   </header>
 
-  <div class="notice"><strong>نکتهٔ مهندسی:</strong> عکس‌گرفتن و دریافت فایل در این صفحه انجام می‌شود. تشخیص سمبل‌ها، تگ‌ها و توپولوژی باید در «مدل مهندسی» بازبینی شود. نسخهٔ فعلی سمبل، متن و خط گرافیکی بومی می‌سازد؛ سیم‌کشی الکتریکی واقعی را هنوز تولید نمی‌کند و خط گرافیکی را به‌جای اتصال الکتریکی جا نمی‌زند.</div>
+  <div class="notice"><strong>دو خروجی متفاوت:</strong> «ساخت ELK مرجع از تصاویر» عکس اصلی هر صفحه را داخل یک صفحهٔ واقعی EPLAN قرار می‌دهد تا فوراً فایل ELK/EDB داشته باشی؛ این خروجی هنوز سمبل‌های برداری و سیم‌کشی الکتریکی قابل‌ویرایش نیست. بازسازی برداری و اتصالات واقعی مرحلهٔ جداگانه است و چیزی حدس زده نمی‌شود.</div>
 
   <section class="card" style="margin-bottom:16px">
     <h2 class="step"><span class="num">⚙</span> اتصال به سرویس محلی</h2>
@@ -76,8 +76,9 @@
       <h2 class="step"><span class="num">۳</span> اعتبارسنجی و ساخت فایل ELK</h2>
       <div id="jobInfo" class="muted">ابتدا تصاویر را ارسال کن تا شناسهٔ Job ساخته شود.</div>
       <div class="actions">
-        <button id="validateJob" class="btn warn" disabled>اعتبارسنجی مدل و EPLAN</button>
-        <button id="buildProject" class="btn good" disabled>ساخت پروژه در EPLAN P8</button>
+        <button id="buildReferenceProject" class="btn primary" disabled>ساخت ELK مرجع از تصاویر</button>
+        <button id="validateJob" class="btn warn" disabled>اعتبارسنجی مدل مهندسی</button>
+        <button id="buildProject" class="btn good" disabled>ساخت پروژهٔ برداری در EPLAN</button>
         <button id="downloadBundle" class="btn ghost" disabled>دانلود بستهٔ Job</button>
       </div>
       <label>گزارش عملیات</label><div id="output" class="result">Ready.</div>
@@ -181,9 +182,29 @@
     }
     $('templateSelect').disabled = templates.length === 0;
     $('templateInfo').textContent = 'اتصال موفق؛ EPLAN ' + (caps.eplanVersion || '2022') + '، API ' + (caps.apiGeneration || '2.9') + '، تعداد Templateهای پیدا‌شده: ' + templates.length + '. اتصال الکتریکی native در Writer فعلی غیرفعال است.';
+    const preferredTemplate = templates.find(item => /[\\/]GB_tpl001\.ept$/i.test(item.path || ""));
+    if (preferredTemplate) $('templateSelect').value = preferredTemplate.path;
     $('createJob').disabled = selectedFiles.length === 0;
     setStatus('EPLAN متصل است','ok');
     show(caps);
+    await restoreLatestJob();
+  }
+
+  async function restoreLatestJob() {
+    const latest = await api('/v1/jobs/latest');
+    if (!latest || latest.found !== true || !latest.jobId) return;
+    activeJob = latest;
+    currentModel = null;
+    isValidated = false;
+    $('projectName').value = latest.projectName || $('projectName').value;
+    $('jobInfo').textContent = 'آخرین Job بازیابی شد: ' + latest.jobId + ' · تعداد تصاویر: ' + (latest.imageCount || (latest.images || []).length) + ' · وضعیت: ' + (latest.status || 'images_received');
+    $('draftModel').disabled = false;
+    $('downloadBundle').disabled = false;
+    $('buildReferenceProject').disabled = latest.buildStarted === true || templates.length === 0;
+    $('validateJob').disabled = true;
+    $('buildProject').disabled = true;
+    $('uploadModel').disabled = true;
+    $('copyPrompt').disabled = false;
   }
   async function createJob() {
     if (!token) throw new Error('ابتدا اتصال را برقرار کن.');
@@ -197,8 +218,43 @@
     $('jobInfo').textContent = 'Job: ' + result.jobId + ' · تعداد تصاویر: ' + result.imageCount + ' · وضعیت: ' + result.status;
     $('draftModel').disabled = false; $('downloadBundle').disabled = false; $('validateJob').disabled = true; $('buildProject').disabled = true;
     $('uploadModel').disabled = false; $('copyPrompt').disabled = false;
+    $('buildReferenceProject').disabled = templates.length === 0;
     show(result);
   }
+  async function buildReferenceProject() {
+    if (!activeJob) throw new Error('ابتدا فایل eplan.zip یا تصاویر را به Job تبدیل کن.');
+    const templatePath = $('templateSelect').value;
+    if (!templatePath) throw new Error('از فهرست، Template نصب‌شدهٔ EPLAN را انتخاب کن.');
+    $('buildReferenceProject').disabled = true;
+    try {
+      const prepared = await api('/v1/jobs/' + encodeURIComponent(activeJob.jobId) + '/reference-model', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({project_name:$('projectName').value.trim() || 'project123', templatePath})
+      });
+      show(prepared);
+      const validation = await api('/v1/jobs/' + encodeURIComponent(activeJob.jobId) + '/validate', {method:'POST'});
+      if (validation.ok !== true) {
+        $('jobInfo').textContent = 'اعتبارسنجی پروژهٔ مرجع ناموفق بود؛ جزئیات را در گزارش ببین.';
+        show(validation);
+        return;
+      }
+      show({stage:'validation_passed', pageCount:validation.pageCount, message:'مدل تصویر مرجع تأیید شد؛ اکنون پروژه در EPLAN ساخته می‌شود.'});
+      const result = await api('/v1/jobs/' + encodeURIComponent(activeJob.jobId) + '/build', {method:'POST'});
+      const success = result.ok === true && result.stage === 'build_complete'
+        && typeof result.projectLinkPath === 'string' && result.projectLinkPath.toLowerCase().endsWith('.elk')
+        && typeof result.projectDatabasePath === 'string' && result.projectDatabasePath.toLowerCase().endsWith('.edb');
+      if (success) {
+        $('jobInfo').textContent = 'پروژهٔ مرجع ساخته شد: ' + result.projectLinkPath + ' · تصاویر درج‌شده: ' + (result.sourcePageImagesCreated || 0) + ' · سمبل برداری: ' + (result.nativeSymbolsCreated || 0) + ' · اتصال الکتریکی: ' + (result.electricalConnectionsCreated || 0);
+      } else {
+        $('jobInfo').textContent = 'نتیجهٔ ساخت تأیید نشد؛ Job را دوباره اجرا نکن و گزارش را بررسی کن.';
+      }
+      show(result);
+    } finally {
+      $('buildReferenceProject').disabled = true;
+    }
+  }
+
   async function uploadModel() {
     if (!activeJob) throw new Error('Job فعالی وجود ندارد.');
     const file = $('modelFile').files[0];
@@ -266,6 +322,7 @@
   $('modelFile').onchange = () => { $('uploadModel').disabled = !activeJob || !$('modelFile').files.length; };
   $('uploadModel').onclick = () => handle(uploadModel);
   $('copyPrompt').onclick = () => handle(async () => copyPrompt());
+  $('buildReferenceProject').onclick = () => handle(buildReferenceProject);
   $('validateJob').onclick = () => handle(validateJob);
   $('buildProject').onclick = () => handle(buildProject);
   $('downloadBundle').onclick = () => handle(downloadBundle);
