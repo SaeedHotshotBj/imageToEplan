@@ -293,13 +293,18 @@ def validate_model_local(model: Any, image_files: set[str]) -> list[str]:
                 errors.append(f"Page {number}: heightMm must be a number >0 and <=50")
             if not finite_coord(text_item.get("xMm")) or not finite_coord(text_item.get("yMm")):
                 errors.append(f"Page {number}: text coordinates are invalid")
+        connection_ids: set[str] = set()
         for connection_index, connection in enumerate(page_arrays["connections"], start=1):
             if not isinstance(connection, dict):
                 errors.append(f"Page {number}: connection entry {connection_index} must be an object")
                 continue
-            connection_id = connection.get("id", f"connection-{connection_index}")
+            connection_id = connection.get("id")
             if not isinstance(connection_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", connection_id):
                 errors.append(f"Page {number}: connection {connection_index} id must be a safe identifier of 1-128 characters")
+            elif connection_id in connection_ids:
+                errors.append(f"Page {number}: duplicate connection id {connection_id}")
+            else:
+                connection_ids.add(connection_id)
             if connection.get("verified") is not True:
                 errors.append(f"Page {number}: connection {connection_id} is not marked verified")
             confidence = connection.get("confidence")
