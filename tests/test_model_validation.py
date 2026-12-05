@@ -567,9 +567,19 @@ def test_model_schema_accepts_the_sample_contract_and_blocks_native_connections(
     jsonschema.Draft202012Validator.check_schema(schema)
     jsonschema.validate(model, schema)
     connected = base_model()
-    connected["pages"][0]["connections"] = [{"from": "-Q1:1", "to": "-M1:U1", "verified": True}]
-    with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(connected, schema)
+    connected["pages"][0]["symbols"][0]["id"] = "motor-a"
+    second_symbol = dict(connected["pages"][0]["symbols"][0])
+    second_symbol.update({"id": "motor-b", "deviceTag": "-2M5", "xMm": 45.0})
+    connected["pages"][0]["symbols"].append(second_symbol)
+    connected["pages"][0]["connections"] = [{
+        "id": "wire-1",
+        "from": {"symbolId": "motor-a", "pinIndex": 0},
+        "to": {"symbolId": "motor-b", "pinIndex": 1},
+        "waypoints": [{"xMm": 25.0, "yMm": 20.0}],
+        "confidence": 0.98,
+        "verified": True,
+    }]
+    jsonschema.validate(connected, schema)
 
 
 def test_source_manifest_rejects_case_insensitive_duplicates_and_windows_ads(tmp_path, monkeypatch):
@@ -733,3 +743,112 @@ def test_partial_eplan_build_failure_is_never_reopened_for_automatic_retry(tmp_p
         json={"project_name": "project123_retry", "templatePath": str(template)},
     )
     assert response.status_code == 409
+
+
+def native_connection_model():
+    model = base_model()
+    page = model["pages"][0]
+    page["symbols"][0]["id"] = "motor-a"
+    second = dict(page["symbols"][0])
+    second.update({"id": "terminal-b", "deviceTag": "-X1", "xMm": 50.0})
+    page["symbols"].append(second)
+    page["connections"] = [{
+        "id": "wire-a-b",
+        "from": {"symbolId": "motor-a", "pinIndex": 0},
+        "to": {"symbolId": "terminal-b", "pinIndex": 2},
+        "waypoints": [{"xMm": 30.0, "yMm": 20.0}],
+        "confidence": 0.97,
+        "verified": True,
+    }]
+    return model
+
+
+def test_verified_native_pin_to_pin_connection_passes_local_validation():
+    assert validate_model_local(native_connection_model(), {"page_001.png"}) == []
+
+
+def test_native_connection_rejects_missing_or_foreign_symbol_id():
+    model = native_connection_model()
+    model["pages"][0]["connections"][0]["to"]["symbolId"] = "not-on-this-page"
+    errors = validate_model_local(model, {"page_001.png"})
+    assert any("to symbolId must reference a symbol on this page" in error for error in errors)
+
+
+def test_native_connection_rejects_boolean_and_negative_pin_indices():
+    for value in (True, -1):
+        model = native_connection_model()
+        model["pages"][0]["connections"][0]["from"]["pinIndex"] = value
+        errors = validate_model_local(model, {"page_001.png"})
+        assert any("from pinIndex must be a zero-based integer" in error for error in errors)
+
+
+def test_native_connection_rejects_self_connection_and_unverified_topology():
+    model = native_connection_model()
+    connection = model["pages"][0]["connections"][0]
+    connection["to"] = dict(connection["from"])
+    errors = validate_model_local(model, {"page_001.png"})
+    assert any("cannot connect a pin to itself" in error for error in errors)
+
+    model = native_connection_model()
+    model["pages"][0]["connections"][0]["verified"] = False
+    errors = validate_model_local(model, {"page_001.png"})
+    assert any("is not marked verified" in error for error in errors)
+
+
+def test_native_connection_rejects_duplicate_symbol_ids_and_duplicate_waypoints():
+    model = native_connection_model()
+    model["pages"][0]["symbols"][1]["id"] = model["pages"][0]["symbols"][0]["id"]
+    errors = validate_model_local(model, {"page_001.png"})
+    assert any("duplicate symbol id" in error for error in errors)
+
+    model = native_connection_model()
+    model["pages"][0]["connections"][0]["waypoints"] = [
+        {"xMm": 25.0, "yMm": 20.0}, {"xMm": 25.0, "yMm": 20.0}
+    ]
+    errors = validate_model_local(model, {"page_001.png"})
+    assert any("consecutive duplicate waypoints" in error for error in errors)
+
+
+def test_source_image_reference_page_rejects_native_vector_connections():
+    model = native_connection_model()
+    page = model["pages"][0]
+    page["sourceImageOnly"] = True
+    page["sourceWidthPx"] = 1280
+    page["sourceHeightPx"] = 960
+    errors = validate_model_local(model, {"page_001.png"})
+    assert any("sourceImageOnly pages cannot contain vector objects or electrical connections" in error for error in errors)
+
+
+def test_symbol_rotation_is_limited_to_quarter_turns():
+    for value in (45, -90, 360, True):
+        model = base_model()
+        model["pages"][0]["symbols"][0]["rotationDeg"] = value
+        errors = validate_model_local(model, {"page_001.png"})
+        assert any("rotationDeg must be 0, 90, 180 or 270" in error for error in errors)
+
+
+def test_eplan_symbol_pin_catalog_route_is_read_only_and_authenticated(tmp_path, monkeypatch):
+    import json
+    from fastapi.testclient import TestClient
+    from app import main as api
+
+    cfg = tmp_path / "api_config.json"
+    cfg.write_text(json.dumps({
+        "api_token": "K" * 64,
+        "bridge_config_path": str(tmp_path / "bridge.json"),
+        "workspace_root": str(tmp_path / "workspace"),
+    }), encoding="utf-8")
+    (tmp_path / "bridge.json").write_text(json.dumps({"token": "B" * 64}), encoding="utf-8")
+    monkeypatch.setattr(api, "CONFIG_PATH", cfg)
+    calls = []
+
+    def fake_bridge_request(method, path, payload=None, timeout=30):
+        calls.append((method, path, payload, timeout))
+        return {"ok": True, "stage": "read_only_symbol_pin_catalog", "readOnly": True, "connectionPointCount": 4}
+
+    monkeypatch.setattr(api, "bridge_request", fake_bridge_request)
+    client = TestClient(api.app)
+    response = client.get("/v1/eplan/symbol-pins", headers={"Authorization": "Bearer " + "K" * 64})
+    assert response.status_code == 200
+    assert response.json()["readOnly"] is True
+    assert calls == [("GET", "/image-project/symbol-pins", None, 60)]
