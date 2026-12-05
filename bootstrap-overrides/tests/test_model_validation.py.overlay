@@ -418,7 +418,8 @@ def test_symbol_pin_ui_exposes_raw_api_response_when_verification_fails():
     assert "responseIsObject:" in html
     assert "checks.stage" in html
     assert "checks.readOnly" in html
-    assert "received: result" in html
+    assert "received: responseData" in html
+    assert "responseData.symbolPinCatalog" in html
     assert "جزئیات پاسخ دریافتی" in html
     assert "گزارش نقاط اتصال سمبل از EPLAN تأیید نشد." in html
 
