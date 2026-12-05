@@ -279,6 +279,34 @@ def validate_model_local(model: Any, image_files: set[str]) -> list[str]:
                 errors.append(f"Page {number}: symbol {tag} variant must be an integer from 0 to 999")
             if not finite_coord(symbol.get("xMm")) or not finite_coord(symbol.get("yMm")):
                 errors.append(f"Page {number}: symbol {tag} has invalid xMm/yMm")
+            pin_designations = symbol.get("pinDesignations", [])
+            if pin_designations is None:
+                pin_designations = []
+            if not isinstance(pin_designations, list):
+                errors.append(f"Page {number}: symbol {tag} pinDesignations must be an array")
+                pin_designations = []
+            if len(pin_designations) > 1024:
+                errors.append(f"Page {number}: symbol {tag} pinDesignations cannot contain more than 1024 entries")
+            seen_designation_indexes: set[int] = set()
+            for designation_index, pin_designation in enumerate(pin_designations, start=1):
+                if not isinstance(pin_designation, dict):
+                    errors.append(f"Page {number}: symbol {tag} pin designation entry {designation_index} must be an object")
+                    continue
+                pin_index = pin_designation.get("pinIndex")
+                if isinstance(pin_index, bool) or not isinstance(pin_index, int) or not (0 <= pin_index <= 1024):
+                    errors.append(f"Page {number}: symbol {tag} pin designation {designation_index} pinIndex must be a zero-based Function.Pins index from 0 to 1024")
+                elif pin_index in seen_designation_indexes:
+                    errors.append(f"Page {number}: symbol {tag} has duplicate pin designation index {pin_index}")
+                else:
+                    seen_designation_indexes.add(pin_index)
+                designation = pin_designation.get("designation")
+                if not isinstance(designation, str) or not designation.strip() or len(designation) > 255:
+                    errors.append(f"Page {number}: symbol {tag} pin designation {designation_index} must be a non-empty string with at most 255 characters")
+                if pin_designation.get("verified") is not True:
+                    errors.append(f"Page {number}: symbol {tag} pin designation {designation_index} is not verified")
+                pin_confidence = pin_designation.get("confidence")
+                if isinstance(pin_confidence, bool) or not isinstance(pin_confidence, (int, float)) or not (0.90 <= float(pin_confidence) <= 1.0):
+                    errors.append(f"Page {number}: symbol {tag} pin designation {designation_index} confidence must be a number from 0.90 to 1.00")
         for text_item in page_arrays["texts"]:
             if not isinstance(text_item, dict):
                 errors.append(f"Page {number}: invalid text entry")
@@ -321,7 +349,7 @@ def validate_model_local(model: Any, image_files: set[str]) -> list[str]:
                     errors.append(f"Page {number}: connection {connection_id} {label} symbolId must reference a symbol on this page")
                     symbol_id = None
                 if isinstance(pin_index, bool) or not isinstance(pin_index, int) or not (0 <= pin_index <= 1024):
-                    errors.append(f"Page {number}: connection {connection_id} {label} pinIndex must be a zero-based integer from 0 to 1024")
+                    errors.append(f"Page {number}: connection {connection_id} {label} pinIndex must be a zero-based logical Function.Pins index from 0 to 1024")
                     pin_index = None
                 return symbol_id, pin_index
 
