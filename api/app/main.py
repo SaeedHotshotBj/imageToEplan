@@ -433,11 +433,24 @@ def capabilities() -> dict[str, Any]:
 
 @app.get("/v1/eplan/symbol-pins", dependencies=[Depends(require_auth)])
 def eplan_symbol_pins() -> dict[str, Any]:
-    """Read the EPLAN-installed IEC_symbol/M3 pin geometry without modifying a project."""
+    """Read the embedded EPLAN pin catalog through the already-registered capabilities action."""
     result = bridge_request("GET", "/image-project/symbol-pins", timeout=60)
     if result.get("ok") is not True:
         raise HTTPException(status_code=502, detail=result)
-    return result
+    catalog = result.get("symbolPinCatalog")
+    if not isinstance(catalog, dict):
+        raise HTTPException(status_code=502, detail={
+            "ok": False,
+            "stage": "read_only_symbol_pin_catalog",
+            "error": "The active EPLAN Add-in did not include the embedded symbolPinCatalog in its capabilities report. Rebuild and reload the package Add-in.",
+            "capabilities": result,
+        })
+    catalog = dict(catalog)
+    catalog["bridgeAction"] = result.get("bridgeAction", "EplanImageProjectCapabilities")
+    catalog["catalogTransport"] = "embedded-in-capabilities"
+    if catalog.get("ok") is not True:
+        raise HTTPException(status_code=502, detail=catalog)
+    return catalog
 
 
 @app.post("/v1/jobs", dependencies=[Depends(require_auth)])
