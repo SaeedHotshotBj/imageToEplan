@@ -778,7 +778,7 @@ def test_native_connection_rejects_boolean_and_negative_pin_indices():
         model = native_connection_model()
         model["pages"][0]["connections"][0]["from"]["pinIndex"] = value
         errors = validate_model_local(model, {"page_001.png"})
-        assert any("from pinIndex must be a zero-based integer" in error for error in errors)
+        assert any("from pinIndex must be a zero-based logical Function.Pins index" in error for error in errors)
 
 
 def test_native_connection_rejects_self_connection_and_unverified_topology():
