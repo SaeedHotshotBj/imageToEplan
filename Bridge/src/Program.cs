@@ -507,14 +507,23 @@ namespace Eplan2022Bridge
                     if (execute == null) throw new MissingMethodException("EplanRemoteClient.ExecuteAction(string) was not found.");
                     object callResult = execute.Invoke(_eplanClient, new object[] { actionName });
                     bool accepted = !(callResult is bool) || (bool)callResult;
+
+                    // An EPLAN IEplAction may return false after successfully writing a
+                    // validation/build report (for example, when the model is invalid).
+                    // Do not confuse the action's business result with dispatch failure:
+                    // always read the fixed result file first, and only report dispatch
+                    // failure when EPLAN produced no result at all.
                     if (!accepted)
-                        return new Dictionary<string, object> { { "ok", false }, { "action", actionName }, { "actionAccepted", false }, { "error", "EPLAN rejected the fixed Image-to-Project action." }, { "jobId", jobId } };
+                        Log("EPLAN ExecuteAction returned false for " + actionName + "; checking its result report before classifying the call.");
+
                     DateTime deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
                     while (DateTime.UtcNow < deadline && !File.Exists(resultPath)) Thread.Sleep(150);
                     if (!File.Exists(resultPath))
                         return new Dictionary<string, object> {
                             { "ok", false }, { "action", actionName }, { "actionAccepted", accepted },
-                            { "error", "EPLAN did not produce the expected result file. Confirm the Image-to-Project add-in is loaded; inspect EPLAN system messages and bridge.log." },
+                            { "error", accepted
+                                ? "EPLAN did not produce the expected result file. Confirm the Image-to-Project add-in is loaded; inspect EPLAN system messages and bridge.log."
+                                : "EPLAN ExecuteAction returned false and no result report was produced. Confirm the Image-to-Project add-in is loaded; inspect EPLAN system messages and bridge.log." },
                             { "jobId", jobId }, { "executeActionsEnabled", false }
                         };
                     object dataObject = Json.DeserializeObject(File.ReadAllText(resultPath, Encoding.UTF8));
