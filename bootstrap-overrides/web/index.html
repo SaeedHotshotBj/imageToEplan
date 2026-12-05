@@ -17,6 +17,14 @@
     video{width:100%;max-height:360px;background:#03070c;border:1px solid var(--line);border-radius:10px;display:none;margin-top:12px}.thumbs{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}.thumb{width:116px;background:#0b1525;border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:11px;color:var(--muted)}.thumb img{width:100%;height:78px;object-fit:cover;display:block}.thumb div{padding:4px 7px;overflow-wrap:anywhere}.thumb button{width:100%;border:0;border-top:1px solid var(--line);background:#2c1b22;color:#ffb6b6;padding:4px;cursor:pointer}
     .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.result{white-space:pre-wrap;background:#0a1422;border:1px solid var(--line);border-radius:10px;padding:12px;color:#c7d7e9;font:12px/1.6 Consolas,monospace;direction:ltr;text-align:left;overflow-wrap:anywhere;min-height:52px}.pill{display:inline-block;font-size:11px;border:1px solid var(--line);border-radius:20px;padding:2px 8px;color:var(--muted);margin:2px}.hidden{display:none!important}.divider{height:1px;background:var(--line);margin:15px 0}.foot{color:#8192a9;font-size:11px;text-align:center;margin-top:24px}
     @media(max-width:780px){.grid{grid-template-columns:1fr}.card.wide{grid-column:auto}.top{align-items:flex-start;flex-direction:column}.title{font-size:20px}}
+    .analysis-previews{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-top:12px}
+    .analysis-preview{min-width:0;background:#0b1525;border:1px solid var(--line);border-radius:10px;padding:8px}
+    .analysis-preview strong{display:block;font-size:12px;margin-bottom:6px;color:#d9e8fa}
+    .analysis-preview img{display:block;width:100%;max-height:220px;object-fit:contain;background:#fff;border-radius:6px}
+    .analysis-preview small{display:block;font-size:10px;color:var(--muted);margin-top:5px}
+    .analysis-options{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:end}
+    .analysis-safety{border:1px solid #66532e;background:#2c2417;color:#e9d39f;border-radius:9px;padding:9px 11px;font-size:11px;margin-top:10px}
+    @media(max-width:780px){.grid{grid-template-columns:1fr}.card.wide{grid-column:auto}.top{align-items:flex-start;flex-direction:column}.title{font-size:20px}.analysis-options{grid-template-columns:1fr}}
   </style>
 </head>
 <body>
@@ -65,7 +73,18 @@
       <p class="muted">Template از نصب واقعی EPLAN خوانده می‌شود؛ مسیر ساخت پروژه به همین Template وابسته است.</p>
       <label for="templateSelect">EPLAN Project Template (.ept)</label><select id="templateSelect" disabled><option value="">ابتدا اتصال را برقرار کن</option></select>
       <div class="divider"></div>
-      <div class="muted">پس از ساخت Job، یک قالب JSON با شماره صفحات و نام عکس‌ها بساز. مدل نهایی باید شامل سمبل‌های EPLAN، شناسه‌ها و مختصات تأییدشده باشد.</div>
+      <h3 class="step"><span class="num">۲-A</span> پردازش محلی تصویر (بدون سرویس ابری)</h3>
+      <p class="muted">این مرحله روی همین کامپیوتر با OpenCV اجرا می‌شود: بهبود کنتراست، پیشنهاد اصلاح زاویه، استخراج قطعات خط، تقاطع‌های احتمالی و OCR اختیاری. هنوز سمبل برق یا اتصال الکتریکی را تأیید نمی‌کند.</p>
+      <div class="analysis-options">
+        <div><label for="analysisPages">شماره صفحه‌ها (اختیاری)</label><input id="analysisPages" type="text" placeholder="خالی = همه صفحات؛ نمونه: 17 یا 1,17,18"></div>
+        <div><label><input id="runOcr" type="checkbox" style="width:auto;margin-left:6px"> اجرای OCR محلی (در صورت نصب Tesseract)</label></div>
+      </div>
+      <div class="actions"><button id="runLocalAnalysis" class="btn primary" disabled>پردازش تصویرهای Job</button></div>
+      <div id="analysisInfo" class="muted">پس از ساخت Job می‌توانی ابتدا فقط صفحهٔ ۱۷ را تحلیل کنی.</div>
+      <div id="analysisPreviews" class="analysis-previews"></div>
+      <div class="analysis-safety">ایمنی مهندسی: خروجی این مرحله فقط کاندیدا است؛ هیچ سمبل، شماره پایه یا سیمی به‌صورت خودکار verified نمی‌شود و فایل model.json تغییر نمی‌کند.</div>
+      <div class="divider"></div>
+      <div class="muted">پس از بازبینی نتایج، قالب JSON را بساز یا مدل مهندسی نهایی را بارگذاری کن. مختصات و ارتباطات باید پیش از ساخت در EPLAN تأیید شوند.</div>
       <div class="actions">
         <button id="draftModel" class="btn" disabled>ساخت قالب مدل JSON</button>
         <button id="downloadModel" class="btn ghost" disabled>دانلود JSON</button>
@@ -101,6 +120,7 @@
   let templates = [];
   let symbolPinCatalog = null;
   let previewUrls = [];
+  let analysisPreviewUrls = [];
   const apiBase = window.location.origin;
   const naturalCompare = new Intl.Collator(undefined, {numeric:true, sensitivity:'base'}).compare;
   const setStatus = (message, kind='') => { $('connectionStatus').textContent = message; $('connectionStatus').className = 'status ' + kind; };
@@ -241,6 +261,7 @@
       : '';
     $('jobInfo').textContent = 'آخرین Job بازیابی شد: ' + latest.jobId + ' · تعداد تصاویر: ' + (latest.imageCount || (latest.images || []).length) + ' · وضعیت: ' + (latest.status || 'images_received') + retryHint;
     $('draftModel').disabled = false;
+    $('runLocalAnalysis').disabled = latest.buildStarted === true;
     $('downloadBundle').disabled = false;
     $('buildReferenceProject').disabled = (latest.buildStarted === true && latest.retryableBuildFailure !== true) || templates.length === 0;
     $('validateJob').disabled = true;
@@ -248,6 +269,93 @@
     $('uploadModel').disabled = true;
     $('copyPrompt').disabled = false;
   }
+  async function renderLocalAnalysis(report) {
+    analysisPreviewUrls.forEach(url => URL.revokeObjectURL(url));
+    analysisPreviewUrls = [];
+    const summary = report.summary || {};
+    const pageReports = Array.isArray(report.pages) ? report.pages : [];
+    $('analysisInfo').textContent =
+      'صفحات تحلیل‌شده: ' + (summary.pagesAnalyzed || 0) +
+      ' · ناموفق: ' + (summary.pagesFailed || 0) +
+      ' · کاندیدای خط: ' + (summary.lineCandidates || 0) +
+      ' · تقاطع احتمالی: ' + (summary.junctionCandidates || 0) +
+      ' · کاندیدای متن: ' + (summary.textCandidates || 0) +
+      ' · اتصال تأییدشده: 0';
+    $('analysisPreviews').replaceChildren();
+    const completedPages = pageReports.filter(item => item && item.status === 'completed').slice(0, 6);
+    for (const page of completedPages) {
+      const card = document.createElement('div');
+      card.className = 'analysis-preview';
+      const heading = document.createElement('strong');
+      heading.textContent = 'صفحه ' + page.pageNumber + ' · ' + (page.sourceFile || '');
+      card.appendChild(heading);
+      for (const key of ['overlay', 'clean']) {
+        const filename = page.previewFiles && page.previewFiles[key];
+        if (!filename) continue;
+        const response = await fetch(
+          apiBase + '/v1/jobs/' + encodeURIComponent(activeJob.jobId) + '/analysis/previews/' + encodeURIComponent(filename),
+          {headers: authHeaders()}
+        );
+        if (!response.ok) throw new Error('دریافت پیش‌نمایش ' + filename + ' ناموفق بود: HTTP ' + response.status);
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        analysisPreviewUrls.push(url);
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = key === 'overlay' ? 'پیش‌نمایش خطوط و نواحی تشخیص داده‌شده' : 'تصویر خاکستری و آستانه‌گذاری‌شده';
+        card.appendChild(img);
+        const caption = document.createElement('small');
+        caption.textContent = key === 'overlay'
+          ? 'Overlay: خطوط نارنجی، تقاطع‌های احتمالی و نواحی بنفش؛ همگی نیازمند بازبینی'
+          : 'Clean: تصویر بهبود‌یافته برای بررسی جزئیات';
+        card.appendChild(caption);
+      }
+      $('analysisPreviews').appendChild(card);
+    }
+    if (summary.pagesFailed) {
+      const failed = pageReports.filter(item => item && item.status === 'failed');
+      $('analysisInfo').textContent += ' · خطا: ' + failed.map(item => 'صفحه ' + item.pageNumber + ': ' + (item.error || 'نامشخص')).join(' | ');
+    }
+    const ocrUnavailable = completedPages.some(page => page.textAnalysis && ['engine_missing', 'package_missing', 'failed'].includes(page.textAnalysis.status));
+    if (ocrUnavailable && $('runOcr').checked) $('analysisInfo').textContent += ' · OCR آماده نیست؛ نصب محلی Tesseract و زبان eng لازم است. تحلیل هندسی انجام شده است.';
+    if (!completedPages.length) $('analysisPreviews').textContent = 'برای این Job پیش‌نمایش موفقی تولید نشد؛ گزارش جزئیات را از API بررسی کن.';
+    if (!completedPages.length) $('analysisPreviews').textContent = 'برای این Job پیش‌نمایش موفقی تولید نشد؛ گزارش جزئیات را از API بررسی کن.';
+    if (pageReports.length > 6) $('analysisInfo').textContent += ' · پیش‌نمایش فقط ۶ صفحهٔ اول نمایش داده شده است؛ گزارش کامل همه صفحات ذخیره شده است.';
+  }
+
+  async function runLocalAnalysis() {
+    if (!activeJob) throw new Error('ابتدا تصاویر را در یک Job بارگذاری کن.');
+    let pages = [];
+    const pageText = $('analysisPages').value.trim();
+    if (pageText) {
+      pages = pageText.split(/[,\s;]+/).filter(Boolean).map(value => {
+        if (!/^\d{1,4}$/.test(value)) throw new Error('شماره صفحه باید عدد صحیح باشد؛ نمونه: 17 یا 1,17,18');
+        const number = Number(value);
+        if (!Number.isInteger(number) || number < 1 || number > 9999) throw new Error('شماره صفحه باید بین 1 و 9999 باشد.');
+        return number;
+      });
+      if (new Set(pages).size !== pages.length) throw new Error('شماره صفحه تکراری وارد شده است.');
+    }
+    $('runLocalAnalysis').disabled = true;
+    $('analysisInfo').textContent = 'پردازش محلی در حال اجراست؛ تصاویر از این کامپیوتر خارج نمی‌شوند.';
+    $('analysisPreviews').replaceChildren();
+    try {
+      const response = await api('/v1/jobs/' + encodeURIComponent(activeJob.jobId) + '/analyze', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({pages, maxDimension:2400, runOcr:$('runOcr').checked, ocrLanguage:'eng'})
+      });
+      const report = await api('/v1/jobs/' + encodeURIComponent(activeJob.jobId) + '/analysis');
+      await renderLocalAnalysis(report);
+      show({
+        analysis: response,
+        note: 'این کاندیداها تأیید مهندسی نیستند. model.json و داده‌های EPLAN تغییر نکرده‌اند.'
+      });
+    } finally {
+      $('runLocalAnalysis').disabled = !activeJob || activeJob.buildStarted === true;
+    }
+  }
+
   async function createJob() {
     if (!token) throw new Error('ابتدا اتصال را برقرار کن.');
     if (!selectedFiles.length) throw new Error('حداقل یک تصویر یا فایل ZIP انتخاب کن.');
@@ -389,6 +497,7 @@ ${pinCatalogText}
   $('clearFiles').onclick = () => { selectedFiles = []; updateSelected(); };
   $('createJob').onclick = () => handle(createJob);
   $('draftModel').onclick = () => handle(async () => makeDraftModel());
+  $('runLocalAnalysis').onclick = () => handle(runLocalAnalysis);
   $('downloadModel').onclick = () => handle(async () => { if (!currentModel) makeDraftModel(); downloadJson(currentModel, (currentModel.project.name || 'eplan_model') + '.json'); });
   $('modelFile').onchange = () => { $('uploadModel').disabled = !activeJob || !$('modelFile').files.length; };
   $('uploadModel').onclick = () => handle(uploadModel);
@@ -397,7 +506,11 @@ ${pinCatalogText}
   $('validateJob').onclick = () => handle(validateJob);
   $('buildProject').onclick = () => handle(buildProject);
   $('downloadBundle').onclick = () => handle(downloadBundle);
-  window.addEventListener('beforeunload', stopCamera);
+  window.addEventListener('beforeunload', () => {
+    stopCamera();
+    previewUrls.forEach(url => URL.revokeObjectURL(url));
+    analysisPreviewUrls.forEach(url => URL.revokeObjectURL(url));
+  });
   fetch(apiBase + '/health').then(r=>r.json()).then(data=>{ if(data.ok) setStatus('سرویس محلی آماده است','ok'); }).catch(()=>setStatus('سرویس محلی در دسترس نیست','err'));
 })();
 </script>
