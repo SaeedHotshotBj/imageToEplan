@@ -899,3 +899,64 @@ def test_addin_native_connection_verification_checks_logical_pin_and_graphical_m
     assert "endPin.Index == targetPinIndex" in source
     assert "startPoint.Equals(expectedSourcePin.SymbolConnPoint)" in source
     assert "endPoint.Equals(expectedTargetPin.SymbolConnPoint)" in source
+
+
+def pin_designation_model():
+    model = base_model()
+    model["pages"][0]["symbols"][0]["pinDesignations"] = [{
+        "pinIndex": 0,
+        "designation": "U",
+        "confidence": 0.98,
+        "verified": True,
+    }]
+    return model
+
+
+def test_verified_native_function_pin_designation_passes_local_validation():
+    assert validate_model_local(pin_designation_model(), {"page_001.png"}) == []
+
+
+def test_native_function_pin_designation_rejects_bad_index_duplicate_and_boolean():
+    for value in (True, -1, 1025):
+        model = pin_designation_model()
+        model["pages"][0]["symbols"][0]["pinDesignations"][0]["pinIndex"] = value
+        errors = validate_model_local(model, {"page_001.png"})
+        assert any("pinIndex must be a zero-based Function.Pins index" in error for error in errors)
+
+    model = pin_designation_model()
+    model["pages"][0]["symbols"][0]["pinDesignations"].append({
+        "pinIndex": 0, "designation": "V", "confidence": 0.98, "verified": True
+    })
+    errors = validate_model_local(model, {"page_001.png"})
+    assert any("duplicate pin designation index" in error for error in errors)
+
+
+def test_native_function_pin_designation_requires_review_and_confidence():
+    model = pin_designation_model()
+    model["pages"][0]["symbols"][0]["pinDesignations"][0]["verified"] = False
+    errors = validate_model_local(model, {"page_001.png"})
+    assert any("pin designation 1 is not verified" in error for error in errors)
+
+    model = pin_designation_model()
+    model["pages"][0]["symbols"][0]["pinDesignations"][0]["confidence"] = 0.89
+    errors = validate_model_local(model, {"page_001.png"})
+    assert any("pin designation 1 confidence must be a number from 0.90 to 1.00" in error for error in errors)
+
+
+def test_model_schema_accepts_verified_function_pin_designations():
+    import json
+    import jsonschema
+
+    from app.main import PACKAGE_DIR
+    schema = json.loads((PACKAGE_DIR / "api" / "samples" / "model.schema.json").read_text(encoding="utf-8"))
+    model = pin_designation_model()
+    jsonschema.Draft202012Validator.check_schema(schema)
+    jsonschema.validate(model, schema)
+
+
+def test_addin_writes_native_pin_designations_to_eplan_function_property():
+    source = (ROOT / "AddIn" / "src" / "EplanImageProjectAddin.cs").read_text(encoding="utf-8")
+    assert "function.Properties.FUNC_CONNECTIONDESIGNATION[logicalPinIndex + 1] = designation;" in source
+    assert "GetFunctionPin(function, logicalPinIndex" in source
+    assert "GetInstalledFunctionPinCatalog(currentProject, symbolSpec)" in source
+    assert "Pin designation index " in source
