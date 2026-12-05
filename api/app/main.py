@@ -321,7 +321,7 @@ def validate_model_local(model: Any, image_files: set[str]) -> list[str]:
                     errors.append(f"Page {number}: connection {connection_id} {label} symbolId must reference a symbol on this page")
                     symbol_id = None
                 if isinstance(pin_index, bool) or not isinstance(pin_index, int) or not (0 <= pin_index <= 1024):
-                    errors.append(f"Page {number}: connection {connection_id} {label} pinIndex must be a zero-based integer from 0 to 1024")
+                    errors.append(f"Page {number}: connection {connection_id} {label} pinIndex must be a zero-based logical Function.Pins index from 0 to 1024")
                     pin_index = None
                 return symbol_id, pin_index
 
