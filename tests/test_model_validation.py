@@ -851,15 +851,29 @@ def test_eplan_symbol_pin_catalog_route_is_read_only_and_authenticated(tmp_path,
     monkeypatch.setattr(api, "CONFIG_PATH", cfg)
     calls = []
 
+    catalog = {
+        "ok": True, "stage": "read_only_symbol_pin_catalog", "readOnly": True,
+        "functionPinCount": 4, "mappedFunctionPinCount": 4,
+        "functionPins": [{"index": 0, "name": "U", "mappedToSymbolConnPoint": True}],
+        "graphicalConnectionPointCount": 4,
+    }
+
     def fake_bridge_request(method, path, payload=None, timeout=30):
         calls.append((method, path, payload, timeout))
-        return {"ok": True, "stage": "read_only_symbol_pin_catalog", "readOnly": True, "connectionPointCount": 4}
+        return {
+            "ok": True,
+            "bridgeAction": "EplanImageProjectCapabilities",
+            "symbolPinCatalog": catalog,
+        }
 
     monkeypatch.setattr(api, "bridge_request", fake_bridge_request)
     client = TestClient(api.app)
     response = client.get("/v1/eplan/symbol-pins", headers={"Authorization": "Bearer " + "K" * 64})
     assert response.status_code == 200
     assert response.json()["readOnly"] is True
+    assert response.json()["stage"] == "read_only_symbol_pin_catalog"
+    assert response.json()["catalogTransport"] == "embedded-in-capabilities"
+    assert response.json()["bridgeAction"] == "EplanImageProjectCapabilities"
     assert calls == [("GET", "/image-project/symbol-pins", None, 60)]
 
 
@@ -876,9 +890,12 @@ def test_addin_native_writer_uses_real_eplan_connection_objects_and_exact_pin_ve
     assert "GetInstalledFunctionPinCatalog(currentProject, symbolSpec)" in source
 
 
-def test_addin_symbol_pin_catalog_is_read_only_and_reports_logical_to_graphical_mapping():
+def test_addin_embeds_read_only_symbol_pin_catalog_in_capabilities_action():
     source = (ROOT / "AddIn" / "src" / "EplanImageProjectAddin.cs").read_text(encoding="utf-8")
-    assert 'Name = "EplanImageProjectSymbolPins"' in source
+    assert 'Name = "EplanImageProjectCapabilities"' in source
+    assert "result[\"symbolPinCatalog\"] = ReadSymbolPinCatalog();" in source
+    assert "symbolPinCatalogMode" in source
+    assert "private static Dictionary<string, object> ReadSymbolPinCatalog()" in source
     assert "variant.ConnectionPoints" in source
     assert "transientFunction.CreateTransient(project, variant)" in source
     assert "Pin[] logicalPins = transientFunction.Pins" in source
@@ -886,9 +903,20 @@ def test_addin_symbol_pin_catalog_is_read_only_and_reports_logical_to_graphical_
     assert '"functionPinCount"' in source
     assert '"graphicalConnectionPointCount"' in source
     assert '"pinIndexContract"' in source
-    assert '{ "readOnly", true }' in source
-    catalog = source[source.index("public static bool WriteSymbolPinCatalog"):source.index("public static bool ValidateCurrentJob")]
+    assert '"readOnly", true' in source
+    catalog_start = source.index("private static Dictionary<string, object> ReadSymbolPinCatalog()")
+    catalog_end = source.index("private static object ReadPublicProperty", catalog_start)
+    catalog = source[catalog_start:catalog_end]
     assert "CreateProject" not in catalog
+    assert "CreateTransient" in catalog
+    assert "transientFunction.Dispose()" in catalog
+    assert "EplanImageProjectSymbolPins" not in source
+
+
+def test_bridge_routes_symbol_pin_diagnostic_through_known_capabilities_action():
+    source = (ROOT / "Bridge" / "src" / "Program.cs").read_text(encoding="utf-8")
+    route = source[source.index('req.Path == "/image-project/symbol-pins"'):]
+    assert 'RunImageProjectAction("", "EplanImageProjectCapabilities", "capabilities.json", false, 45)' in route
 
 
 def test_addin_native_connection_verification_checks_logical_pin_and_graphical_mapping():
