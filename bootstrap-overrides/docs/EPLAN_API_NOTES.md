@@ -5,14 +5,15 @@ This package uses the official EPLAN Platform API 2.9 patterns:
 - `ProjectManager.Paths.Templates` to enumerate configured template files.
 - `ProjectManager.CreateProject(projectLinkFilePath, projectTemplateFilePath)` to create a new project from a template.
 - `Page.Create(Project, DocumentType, PagePropertyList)` to create Circuit pages.
-- `SymbolLibrary`, `Symbol`, `SymbolVariant.Initialize`, and `Function.Create(Page, SymbolVariant)` to create symbol-backed Function/SymbolReference objects.
+- `Masterdata.CompleteProject(Project)` to complete master data on the newly created output project before persistent symbol placement.
+- `SymbolLibrary`, `Symbol`, `SymbolVariant.Initialize`, and `Function.Create(Page, SymbolVariant)` to create symbol-backed Function/SymbolReference objects. This two-argument overload is documented as deprecated and may leave FunctionDefinition invalid; the current writer checks a transient FunctionDefinition before persistent placement and reports the exact failure context.
 - `Text.Create(Page, string, double)` and `Line.Create(Page, PointD, PointD)` for native text and graphical placements.
 - `CommandLineInterpreter.Execute("save")` to call EPLAN's command interface for saving.
 - `DynamicConnectionLine.Create(Page)` and `DynamicConnectionLine.SetGraphics(PointD, PointD)` to create EPLAN dynamic connection geometry, followed by `Generate.Connections(Project)` to regenerate native electrical connections.
 - `Function.Pins` to enumerate logical function connection points; `Pin.Name` and `Pin.Designation` expose the pin designation data.
 - `Pin.SymbolConnPoint` maps a logical `Pin` to the underlying graphical symbol connection point; its `Location` supplies the point used to draw the connection route.
 - `Connection.StartPin` / `EndPin` and `StartSymbolConnPoint` / `EndSymbolConnPoint` to verify that the generated connection ends at the exact requested logical pins and their graphical mapping.
-- `Function.CreateTransient(Project, SymbolVariant)` to inspect the installed function-pin mapping without placing a Function on a page.
+- `Function.CreateTransient(Project, SymbolVariant)` to inspect the installed function-pin mapping and `Function.FunctionDefinition` validity without placing a Function on a page.
 - The read-only M3 pin catalog is embedded in the already-registered `EplanImageProjectCapabilities` action. A separate `IEplAction` is deliberately not used for pin diagnostics, avoiding a second action-registration dependency in EPLAN.
 - `Function.Properties.FUNC_CONNECTIONDESIGNATION[index]` to persist each verified logical pin designation as an EPLAN Function property. The model uses a zero-based `Function.Pins` index and the Add-in maps it to the one-based property-list index `pinIndex + 1`, following the official Function API example.
 - `Edit.Rotate(Placement[], PointD, double)` for supported quarter-turn rotation of logical symbol placements.
@@ -22,9 +23,11 @@ References:
 - `ProjectManager.CreateProject`: https://eplan.help/en-us/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.ProjectManager~CreateProject.html
 - `ProjectManager.Paths`: https://eplan.help/en-us/infoportal/content/api/2.9/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.ProjectManager~Paths.html
 - `Page.Create`: https://eplan.help/en-us/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.Page~Create.html
-- `Function.Create(Page, SymbolVariant)`: https://www.eplan.help/en-US/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.Function~Create%28Page%2CSymbolVariant%29.html
+- `Function.Create(Page, SymbolVariant)` overload list and deprecation note: https://eplan.help/en-US/infoportal/content/api/2.9/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.Function~Create.html
+- `Masterdata.CompleteProject(Project)`: https://www.eplan.help/en-us/infoportal/content/api/2022/Eplan.EplApi.HEServicesu~Eplan.EplApi.HEServices.Masterdata~CompleteProject.html
+- `FunctionDefinition` semantics and validity: https://www.eplan.help/en-us/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.FunctionDefinition.html
 - `Masterdata.SystemEntries`: https://www.eplan.help/en-us/Infoportal/Content/api/2022/Eplan.EplApi.HEServicesu~Eplan.EplApi.HEServices.Masterdata~SystemEntries.html
-- `Masterdata.AddToProjectEx(Project, StringCollection)`: https://www.eplan.help/en-US/infoportal/content/api/2027/Eplan.EplApi.HEServicesu~Eplan.EplApi.HEServices.Masterdata~AddToProjectEx%28Project%2CStringCollection%29.html (method documentation; check the locally installed API 2.9 assembly at compile time)
+- `Masterdata.AddToProjectEx(Project, StringCollection)`: https://www.eplan.help/en-us/infoportal/content/api/2022/Eplan.EplApi.HEServicesu~Eplan.EplApi.HEServices.Masterdata~AddToProjectEx(Project,StringCollection).html
 - `CommandLineInterpreter.Execute(string)`: https://eplan.help/en-us/Infoportal/Content/api/2.9/Eplan.EplApi.AFu~Eplan.EplApi.ApplicationFramework.CommandLineInterpreter~Execute%28String%29.html
 - `DynamicConnectionLine`: https://www.eplan.help/en-us/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.DynamicConnectionLine.html
 - `DynamicConnectionLine.Create(Page)`: https://www.eplan.help/en-us/Infoportal/Content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.DynamicConnectionLine~Create%28Page%29.html
@@ -55,11 +58,15 @@ A template can create a valid EPLAN project without storing every symbol library
 For API 2.9 / EPLAN 2022, persistent Function creation must use a symbol library stored in the **target output project**. A system-pool `SymbolLibrary.Initialize(libraryName)` is useful for read-only/transient inspection, but it is not used as the backing library for permanent placements in a newly created project.
 
 The build path now:
-1. Tries `SymbolLibrary(project, libraryName)`.
-2. If the template does not contain the library, reads `Masterdata.SystemEntries` and finds the matching `.slk` file.
-3. Calls `Masterdata.AddToProjectEx(project, StringCollection)` to copy that system master-data library into the newly created output project.
-4. Reopens it through `SymbolLibrary(project, libraryName)`, then initializes the requested symbol variant and calls `Function.Create(Page, SymbolVariant)`.
+1. Calls `Masterdata.CompleteProject(createdProject)` on the **new output project only** when the reviewed model contains symbols. This asks EPLAN to complete project master data, including function-definition data required by electrical functions.
+2. Tries `SymbolLibrary(project, libraryName)`.
+3. If the template does not contain the library, reads `Masterdata.SystemEntries` and finds the matching `.slk` file.
+4. Calls `Masterdata.AddToProjectEx(project, StringCollection)` to copy that system symbol library into the newly created output project.
+5. Reopens it through `SymbolLibrary(project, libraryName)`, initializes the requested symbol variant, then creates a transient Function and checks that its `FunctionDefinition` exists and `IsValid` is true.
+6. Only after that preflight does the writer call `Function.Create(Page, SymbolVariant)`. The result report records whether project master data completed and how many FunctionDefinition preflights passed. If the call fails, the error includes project, page, library, symbol, variant, and whether the transient preflight succeeded.
 
-This keeps the source/reference project untouched: only the newly created output project receives the missing symbol library. The Add-in reports the original project-library lookup error, missing system-entry, import errors, or project-library reopen errors separately.
+This keeps the source/reference project untouched: only the newly created output project receives missing master data. It addresses two distinct requirements: the symbol graphic library (`.slk`) and the project FunctionDefinition data. The API docs state that FunctionDefinition determines how the function is treated in EPLAN reports and is allocated to symbols.
 
-The official EPLAN API documents `SystemEntries` as the filenames in the system master-data pool and documents `AddToProjectEx` as the method for storing system master data in a project. The installed EPLAN 2022 assemblies still need to compile and exercise this path on the target workstation; source-contract tests cannot prove the EPLAN runtime behavior.
+**Important API caveat:** the two-argument `Function.Create(Page, SymbolVariant)` overload is marked deprecated in API 2.9, with the warning that FunctionDefinition may be invalid after using it; EPLAN's own API class example nevertheless demonstrates this overload for IEC_symbol/M3. The current writer therefore preflights FunctionDefinition before using it, and enriches any subsequent failure. This does not yet prove that the target EPLAN 2022 installation accepts the complete operation; compile and runtime verification on that workstation are still mandatory.
+
+The official EPLAN API documents `CompleteProject`, `SystemEntries`, and `AddToProjectEx` as the supported project-master-data methods. The automated source-contract tests verify call ordering and diagnostics but cannot prove EPLAN runtime behavior.
