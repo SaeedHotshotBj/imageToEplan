@@ -62,7 +62,7 @@ jobs:
           node <<'NODE'
           const fs = require('node:fs');
           const html = fs.readFileSync('web/index.html', 'utf8');
-          const match = html.match(/<script>([\\s\\S]*?)<\\/script>/i);
+          const match = html.match(/<script>([\s\S]*?)<\/script>/i);
           if (!match) {
             throw new Error('No inline control-panel script was found in web/index.html');
           }
