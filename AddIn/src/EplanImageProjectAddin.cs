@@ -399,8 +399,8 @@ internal static class ImageProjectWorkflow
                     SymbolLibraryLease libraryLease;
                     if (!symbolLibraryCache.TryGetValue(libraryName, out libraryLease))
                     {
-                        // A template project may not have this library stored in its project
-                        // master data. Fall back to the installed system master-data pool.
+                        // A template project may not contain this symbol library. Copy the
+                        // installed system master-data file into this output project before use.
                         libraryLease = OpenProjectSymbolLibraryForBuild(createdProject, libraryName);
                         symbolLibraryCache.Add(libraryName, libraryLease);
                         openedSymbolLibraries.Add(libraryLease);
@@ -441,12 +441,24 @@ internal static class ImageProjectWorkflow
                     Function function = new Function();
                     try
                     {
-                        function.Create(page, variant);
+                        // API 2.9 marks Create(Page, SymbolVariant) as deprecated and warns
+                        // that its FunctionDefinition can be invalid. Create the Function in
+                        // the project from the selected variant, then place it on the page.
+                        function.Create(createdProject, variant);
+                        FunctionDefinition createdDefinition = function.FunctionDefinition;
+                        if (createdDefinition == null || !createdDefinition.IsValid)
+                        {
+                            throw new InvalidOperationException(
+                                "Function.Create(Project, SymbolVariant) did not assign a valid FunctionDefinition. " +
+                                "Library=" + libraryName + ", Symbol=" + symbolName + ", Variant=" +
+                                variantNo.ToString(CultureInfo.InvariantCulture) + ".");
+                        }
+                        function.Page = page;
                     }
                     catch (Exception ex)
                     {
                         throw new InvalidOperationException(
-                            "EPLAN Function.Create(Page, SymbolVariant) failed after a successful project-local FunctionDefinition preflight. " +
+                            "EPLAN Function.Create(Project, SymbolVariant) or placement through Function.Page failed after a successful transient FunctionDefinition preflight. " +
                             "Project=" + (createdProject.ProjectName ?? "") + ", Page=" +
                             GetInt(Get(pageSpec, "pageNumber")).ToString(CultureInfo.InvariantCulture) +
                             ", Library=" + libraryName + ", Symbol=" + symbolName + ", Variant=" +
