@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import io
+import asyncio
 import os
 import re
 import shutil
@@ -18,6 +19,8 @@ from urllib.request import Request, urlopen
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request as FastAPIRequest, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from PIL import Image, UnidentifiedImageError
+
+from .local_vision import analyze_image_file
 
 APP_DIR = Path(__file__).resolve().parent.parent
 MAX_MODEL_BYTES = 10 * 1024 * 1024
@@ -592,6 +595,192 @@ async def create_job(
     except Exception:
         shutil.rmtree(folder, ignore_errors=True)
         raise
+
+
+def _analysis_page_numbers(images: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
+    proposed: list[int] = []
+    for index, item in enumerate(images, start=1):
+        value = item.get("inferredPageNumber")
+        proposed.append(value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else index)
+    if len(set(proposed)) != len(proposed):
+        proposed = list(range(1, len(images) + 1))
+    return list(zip(proposed, images))
+
+
+def _analyze_job_images(canonical: str, payload: dict[str, Any]) -> dict[str, Any]:
+    with job_lock(canonical):
+        folder = job_dir(canonical)
+        metadata = read_job(folder)
+        if metadata.get("buildStarted") is True:
+            raise HTTPException(status_code=409, detail="Image analysis is read-only, but this Job is locked because an EPLAN build attempt has already started.")
+        images = metadata.get("images")
+        if not isinstance(images, list) or not images:
+            raise HTTPException(status_code=422, detail="This Job has no source images to analyze.")
+
+        page_items = _analysis_page_numbers(images)
+        requested_pages = payload.get("pages", [])
+        if requested_pages:
+            available = {number for number, _item in page_items}
+            missing = sorted(set(requested_pages) - available)
+            if missing:
+                raise HTTPException(status_code=422, detail="Requested page numbers are not present in this Job: " + ", ".join(map(str, missing)))
+            page_items = [(number, item) for number, item in page_items if number in set(requested_pages)]
+
+        max_dimension = payload.get("maxDimension", 2400)
+        if isinstance(max_dimension, bool) or not isinstance(max_dimension, int) or not (640 <= max_dimension <= 4000):
+            raise HTTPException(status_code=422, detail="maxDimension must be an integer from 640 to 4000.")
+        run_ocr = payload.get("runOcr", True)
+        if not isinstance(run_ocr, bool):
+            raise HTTPException(status_code=422, detail="runOcr must be a boolean.")
+        ocr_language = payload.get("ocrLanguage", "eng")
+        if not isinstance(ocr_language, str) or not re.fullmatch(r"[A-Za-z0-9_+-]{2,20}", ocr_language):
+            raise HTTPException(status_code=422, detail="ocrLanguage must be a safe Tesseract language code.")
+
+        source_root = (folder / "source").resolve()
+        analysis_root = folder / "analysis"
+        preview_root = analysis_root / "previews"
+        preview_root.mkdir(parents=True, exist_ok=True)
+        page_reports: list[dict[str, Any]] = []
+
+        for page_number, image_item in page_items:
+            stored_name = image_item.get("storedName")
+            if not isinstance(stored_name, str) or Path(stored_name).name != stored_name or stored_name in {"", ".", ".."}:
+                page_reports.append({
+                    "pageNumber": page_number, "status": "failed",
+                    "error": "Job metadata contains an unsafe source image filename.",
+                })
+                continue
+            source_path = (source_root / stored_name).resolve()
+            if source_root not in source_path.parents or not source_path.is_file():
+                page_reports.append({
+                    "pageNumber": page_number, "status": "failed",
+                    "sourceFile": stored_name,
+                    "error": "Source image is missing from this Job.",
+                })
+                continue
+            try:
+                result = analyze_image_file(
+                    source_path,
+                    page_number=page_number,
+                    preview_directory=preview_root,
+                    max_dimension=max_dimension,
+                    run_ocr=run_ocr,
+                    ocr_language=ocr_language,
+                )
+                result["status"] = "completed"
+                page_reports.append(result)
+            except Exception as exc:
+                page_reports.append({
+                    "pageNumber": page_number,
+                    "sourceFile": stored_name,
+                    "status": "failed",
+                    "error": (type(exc).__name__ + ": " + str(exc))[:1000],
+                })
+
+        completed = sum(1 for item in page_reports if item.get("status") == "completed")
+        failed = len(page_reports) - completed
+        report = {
+            "schemaVersion": "local-vision-analysis/1.0",
+            "jobId": canonical,
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+            "engine": {
+                "name": "OpenCV",
+                "version": cv2.__version__,
+                "processing": "local-only",
+                "remoteRequests": 0,
+            },
+            "settings": {
+                "maxDimension": max_dimension,
+                "runOcr": run_ocr,
+                "ocrLanguage": ocr_language if run_ocr else None,
+            },
+            "summary": {
+                "pagesRequested": len(page_reports),
+                "pagesAnalyzed": completed,
+                "pagesFailed": failed,
+                "lineCandidates": sum(len(item.get("lineSegments", [])) for item in page_reports),
+                "junctionCandidates": sum(len(item.get("junctionCandidates", [])) for item in page_reports),
+                "textCandidates": sum(len((item.get("textAnalysis") or {}).get("items", [])) for item in page_reports),
+                "verifiedSymbols": 0,
+                "verifiedElectricalConnections": 0,
+            },
+            "pages": page_reports,
+            "engineeringSafety": {
+                "modelJsonChanged": False,
+                "verifiedObjectsCreated": 0,
+                "electricalConnectionsCreated": 0,
+                "message": "This report contains image-analysis evidence only. It does not mark any symbol, text or connection as verified and does not modify model.json.",
+            },
+        }
+        analysis_root.mkdir(parents=True, exist_ok=True)
+        save_json_atomic(analysis_root / "analysis.json", report)
+        metadata["localImageAnalysis"] = {
+            "status": "completed" if completed and not failed else ("partial" if completed else "failed"),
+            "createdAt": report["createdAt"],
+            "pagesRequested": len(page_reports),
+            "pagesAnalyzed": completed,
+            "pagesFailed": failed,
+            "report": "analysis/analysis.json",
+        }
+        write_job(folder, metadata)
+        return {
+            "ok": completed > 0,
+            "stage": "local_image_analysis_complete" if completed and not failed else "local_image_analysis_partial",
+            "jobId": canonical,
+            **report["summary"],
+            "processing": "local-only",
+            "remoteRequests": 0,
+            "modelJsonChanged": False,
+            "analysisUrl": f"/v1/jobs/{canonical}/analysis",
+            "message": "Image candidates are ready for review. No EPLAN symbols or electrical connections were inferred or verified.",
+        }
+
+
+@app.post("/v1/jobs/{job_id}/analyze", dependencies=[Depends(require_auth)])
+async def analyze_job(job_id: str, request: FastAPIRequest) -> dict[str, Any]:
+    """Run local CPU image analysis for source images belonging to this Job."""
+    canonical = str(uuid.UUID(job_id))
+    raw_body = await request.body()
+    if len(raw_body) > 64 * 1024:
+        raise HTTPException(status_code=413, detail="Image analysis options exceed 64 KB.")
+    try:
+        payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="Image analysis options must be valid UTF-8 JSON.")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=422, detail="Image analysis options must be a JSON object.")
+    requested = payload.get("pages", [])
+    if not isinstance(requested, list) or len(requested) > 150:
+        raise HTTPException(status_code=422, detail="pages must be an array with at most 150 page numbers.")
+    if any(isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= 9999) for value in requested):
+        raise HTTPException(status_code=422, detail="Every pages entry must be an integer from 1 to 9999.")
+    if len(set(requested)) != len(requested):
+        raise HTTPException(status_code=422, detail="pages cannot contain duplicate page numbers.")
+    result = await asyncio.to_thread(_analyze_job_images, canonical, payload)
+    return result
+
+
+@app.get("/v1/jobs/{job_id}/analysis", dependencies=[Depends(require_auth)])
+def get_job_analysis(job_id: str) -> dict[str, Any]:
+    folder = job_dir(job_id)
+    report_path = folder / "analysis" / "analysis.json"
+    if not report_path.is_file():
+        raise HTTPException(status_code=404, detail="No local image-analysis report exists for this Job yet.")
+    return json.loads(report_path.read_text(encoding="utf-8"))
+
+
+@app.get("/v1/jobs/{job_id}/analysis/previews/{filename}", dependencies=[Depends(require_auth)])
+def get_job_analysis_preview(job_id: str, filename: str):
+    from fastapi.responses import FileResponse
+
+    if not re.fullmatch(r"page_[0-9]{3,4}_(?:clean|overlay)\\.png", filename):
+        raise HTTPException(status_code=400, detail="Invalid analysis preview filename.")
+    folder = job_dir(job_id)
+    preview_root = (folder / "analysis" / "previews").resolve()
+    preview_path = (preview_root / filename).resolve()
+    if preview_root not in preview_path.parents or not preview_path.is_file():
+        raise HTTPException(status_code=404, detail="Analysis preview not found.")
+    return FileResponse(preview_path, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 @app.post("/v1/jobs/from-model", dependencies=[Depends(require_auth)])
