@@ -916,10 +916,31 @@ def test_addin_resolves_symbol_libraries_from_project_or_system_masterdata():
     build_start = source.index("public static bool BuildCurrentJob()")
     build_end = source.index("private static SymbolLibraryLease OpenSymbolLibrary", build_start)
     build = source[build_start:build_end]
-    assert "OpenSymbolLibrary(createdProject, libraryName)" in build
+    assert "OpenProjectSymbolLibraryForBuild(createdProject, libraryName)" in build
     assert "symbolLibraryCache" in build
     assert "openedSymbolLibraries[i].Dispose()" in build
     assert "finally" in build
+
+
+
+def test_addin_copies_system_symbol_library_into_output_project_before_function_creation():
+    source = (ROOT / "AddIn" / "src" / "EplanImageProjectAddin.cs").read_text(encoding="utf-8")
+    assert "using System.Collections.Specialized;" in source
+    build_start = source.index("public static bool BuildCurrentJob()")
+    build_end = source.index("private static SymbolLibraryLease OpenSymbolLibrary", build_start)
+    build = source[build_start:build_end]
+    assert "OpenProjectSymbolLibraryForBuild(createdProject, libraryName)" in build
+    assert build.index("OpenProjectSymbolLibraryForBuild(createdProject, libraryName)") < build.index("function.Create(page, variant);")
+
+    helper_start = source.index("private static SymbolLibraryLease OpenProjectSymbolLibraryForBuild")
+    helper_end = source.index("private static List<Dictionary<string, object>> GetInstalledFunctionPinCatalog", helper_start)
+    helper = source[helper_start:helper_end]
+    assert "masterData.SystemEntries" in helper
+    assert 'String.Equals(Path.GetExtension(fileName), ".slk"' in helper
+    assert "masterData.AddToProjectEx(project, requestedFiles)" in helper
+    assert "new SymbolLibrary(project, libraryName)" in helper
+    assert "symbol library '" in helper
+    assert "could not add symbol library" in helper
 
 
 def test_addin_embeds_read_only_symbol_pin_catalog_in_capabilities_action():
