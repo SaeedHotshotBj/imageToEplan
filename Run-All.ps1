@@ -471,6 +471,7 @@ try {
     $connectionGeneration = [string]$caps.connectionGeneration
     $pinIndexing = [string]$caps.connectionEndpointIndexing
     $designationIndexing = [string]$caps.pinDesignationIndexing
+    $pinCatalogMode = [string]$caps.symbolPinCatalogMode
     $capabilityProblems = @()
     if ($missingNativeObjects.Count -gt 0) { $capabilityProblems += ('missing native objects: ' + ($missingNativeObjects -join ', ')) }
     if ($caps.electricalConnections -ne $true) { $capabilityProblems += 'electricalConnections is not true' }
@@ -478,6 +479,7 @@ try {
     if ($missingNativeProperties.Count -gt 0) { $capabilityProblems += ('missing native Function properties: ' + ($missingNativeProperties -join ', ')) }
     if ([string]::IsNullOrWhiteSpace($pinIndexing) -or $pinIndexing -notmatch 'Function\.Pins') { $capabilityProblems += 'logical Function.Pins endpoint indexing is not advertised' }
     if ([string]::IsNullOrWhiteSpace($designationIndexing) -or $designationIndexing -notmatch 'FUNC_CONNECTIONDESIGNATION') { $capabilityProblems += 'native pin designation indexing is not advertised' }
+    if ([string]::IsNullOrWhiteSpace($pinCatalogMode) -or $pinCatalogMode -notmatch 'no second EPLAN action registration is required') { $capabilityProblems += 'embedded symbol-pin diagnostics are not advertised' }
     if ($capabilityProblems.Count -gt 0) {
         $summary = $caps | ConvertTo-Json -Compress -Depth 8
         throw ("The active EPLAN Add-in is stale or does not include the native electrical writer. " +
