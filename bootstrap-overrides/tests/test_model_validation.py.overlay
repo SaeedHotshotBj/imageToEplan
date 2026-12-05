@@ -930,7 +930,7 @@ def test_addin_copies_system_symbol_library_into_output_project_before_function_
     build_end = source.index("private static SymbolLibraryLease OpenSymbolLibrary", build_start)
     build = source[build_start:build_end]
     assert "OpenProjectSymbolLibraryForBuild(createdProject, libraryName)" in build
-    assert build.index("OpenProjectSymbolLibraryForBuild(createdProject, libraryName)") < build.index("function.Create(page, variant);")
+    assert build.index("OpenProjectSymbolLibraryForBuild(createdProject, libraryName)") < build.index("function.Create(createdProject, variant);")
 
     helper_start = source.index("private static SymbolLibraryLease OpenProjectSymbolLibraryForBuild")
     helper_end = source.index("private static List<Dictionary<string, object>> GetInstalledFunctionPinCatalog", helper_start)
@@ -954,8 +954,10 @@ def test_addin_completes_output_masterdata_and_preflights_function_definition():
     assert "transientCheck.CreateTransient(createdProject, variant);" in build
     assert "FunctionDefinition definition = transientCheck.FunctionDefinition;" in build
     assert "definition == null || !definition.IsValid" in build
-    assert build.index("transientCheck.CreateTransient(createdProject, variant);") < build.index("function.Create(page, variant);")
-    assert "successful project-local FunctionDefinition preflight" in build
+    assert build.index("transientCheck.CreateTransient(createdProject, variant);") < build.index("function.Create(createdProject, variant);")
+    assert build.index("function.Create(createdProject, variant);") < build.index("function.Page = page;")
+    assert "function.Create(page, variant);" not in build
+    assert "successful transient FunctionDefinition preflight" in build
     assert "projectMasterdata.Dispose()" in build
     assert "transientCheck.Dispose()" in build
 
@@ -1118,6 +1120,20 @@ def test_local_vision_panel_calls_job_analysis_and_renders_authenticated_preview
     assert "analysis/previews/" in html
     assert "URL.createObjectURL(blob)" in html
     assert "No symbol or electrical connection" not in html
+
+
+
+def test_addin_uses_non_deprecated_project_function_creation_overload():
+    source = (ROOT / "AddIn" / "src" / "EplanImageProjectAddin.cs").read_text(encoding="utf-8")
+    build_start = source.index("public static bool BuildCurrentJob()")
+    build_end = source.index("private static SymbolLibraryLease OpenSymbolLibrary", build_start)
+    build = source[build_start:build_end]
+    assert "function.Create(createdProject, variant);" in build
+    assert "function.Page = page;" in build
+    assert "function.Location = new PointD(GetDouble(Get(symbolSpec, \"xMm\")), GetDouble(Get(symbolSpec, \"yMm\")));" in build
+    assert "function.Create(page, variant);" not in build
+    assert build.index("function.Create(createdProject, variant);") < build.index("function.Page = page;")
+    assert build.index("function.Page = page;") < build.index("function.Location = new PointD(GetDouble(Get(symbolSpec, \"xMm\")), GetDouble(Get(symbolSpec, \"yMm\")));")
 
 
 def test_addin_build_result_exposes_masterdata_and_function_definition_preflight():
