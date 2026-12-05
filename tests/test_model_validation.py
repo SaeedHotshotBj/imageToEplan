@@ -808,6 +808,16 @@ def test_native_connection_rejects_duplicate_symbol_ids_and_duplicate_waypoints(
     errors = validate_model_local(model, {"page_001.png"})
     assert any("consecutive duplicate waypoints" in error for error in errors)
 
+    model = native_connection_model()
+    model["pages"][0]["connections"].append(dict(model["pages"][0]["connections"][0]))
+    errors = validate_model_local(model, {"page_001.png"})
+    assert any("duplicate connection id" in error for error in errors)
+
+    model = native_connection_model()
+    del model["pages"][0]["connections"][0]["id"]
+    errors = validate_model_local(model, {"page_001.png"})
+    assert any("id must be a safe identifier" in error for error in errors)
+
 
 def test_source_image_reference_page_rejects_native_vector_connections():
     model = native_connection_model()
@@ -852,3 +862,25 @@ def test_eplan_symbol_pin_catalog_route_is_read_only_and_authenticated(tmp_path,
     assert response.status_code == 200
     assert response.json()["readOnly"] is True
     assert calls == [("GET", "/image-project/symbol-pins", None, 60)]
+
+
+def test_addin_native_writer_uses_real_eplan_connection_objects_and_exact_pin_verification():
+    source = (ROOT / "AddIn" / "src" / "EplanImageProjectAddin.cs").read_text(encoding="utf-8")
+    assert "using Eplan.EplApi.HEServices;" in source
+    assert "new DynamicConnectionLine()" in source
+    assert "connectionLine.Create(page);" in source
+    assert "connectionLine.SetGraphics(route[i], route[i + 1]);" in source
+    assert "new Generate().Connections(createdProject);" in source
+    assert "HasNativeConnection(fromFunction, fromPinIndex, toFunction, toPinIndex)" in source
+    assert "StartSymbolConnPoint.Index == sourcePinIndex" in source
+    assert "EndSymbolConnPoint.Index == targetPinIndex" in source
+    assert "GetInstalledSymbolPinCount(currentProject, symbolSpec)" in source
+
+
+def test_addin_symbol_pin_catalog_is_read_only():
+    source = (ROOT / "AddIn" / "src" / "EplanImageProjectAddin.cs").read_text(encoding="utf-8")
+    assert 'Name = "EplanImageProjectSymbolPins"' in source
+    assert "variant.ConnectionPoints" in source
+    assert '{ "readOnly", true }' in source
+    catalog = source[source.index("public static bool WriteSymbolPinCatalog"):source.index("public static bool ValidateCurrentJob")]
+    assert "CreateProject" not in catalog
