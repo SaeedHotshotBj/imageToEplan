@@ -557,17 +557,56 @@ def get_job(job_id: str) -> dict[str, Any]:
     folder = job_dir(job_id)
     return read_job(folder)
 
+def is_retryable_project_name_collision(folder: Path) -> bool:
+    """Allow a new-name retry only when EPLAN explicitly proved no output was created."""
+    try:
+        result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return False
+    if not isinstance(result, dict):
+        return False
+    error_text = " ".join(str(result.get(key) or "") for key in ("error", "detail"))
+    if (
+        result.get("ok") is not False
+        or result.get("stage") != "build_result_verification_failed"
+        or result.get("partialProjectMayExist") is not False
+        or result.get("instruction") != "No output project was created."
+        or "target EPLAN project already exists" not in error_text
+    ):
+        return False
+    zero_count_fields = (
+        "pagesCreatedBeforeFailure",
+        "sourcePageImagesCreatedBeforeFailure",
+        "nativeSymbolsCreatedBeforeFailure",
+        "textObjectsCreatedBeforeFailure",
+        "graphicalLineSegmentsCreatedBeforeFailure",
+        "electricalConnectionsCreatedBeforeFailure",
+    )
+    return all(
+        isinstance(result.get(key, 0), int)
+        and not isinstance(result.get(key, 0), bool)
+        and result.get(key, 0) == 0
+        for key in zero_count_fields
+    )
+
+
 @app.get("/v1/latest-job", dependencies=[Depends(require_auth)])
 def get_latest_job() -> dict[str, Any]:
-    """Restore the most recent image job that has not entered an EPLAN build attempt."""
+    """Restore the latest image job, including a narrowly safe name-collision retry."""
     candidates: list[tuple[float, dict[str, Any]]] = []
     for metadata_path in job_root().glob("*/job.json"):
         try:
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-            if not isinstance(metadata, dict) or not metadata.get("jobId"):
+            if not isinstance(metadata, dict) or not metadata.get("jobId") or not metadata.get("images"):
                 continue
-            if metadata.get("buildStarted") is True or not metadata.get("images"):
+            retryable_collision = (
+                metadata.get("buildStarted") is True
+                and is_retryable_project_name_collision(metadata_path.parent)
+            )
+            if metadata.get("buildStarted") is True and not retryable_collision:
                 continue
+            if retryable_collision:
+                metadata["retryableBuildFailure"] = True
             candidates.append((metadata_path.stat().st_mtime, metadata))
         except (OSError, ValueError, TypeError):
             continue
@@ -605,8 +644,14 @@ async def create_reference_model(job_id: str, request: FastAPIRequest) -> dict[s
     with job_lock(canonical):
         folder = job_dir(canonical)
         metadata = read_job(folder)
-        if metadata.get("buildStarted") is True:
-            raise HTTPException(status_code=409, detail="This Job already entered a build attempt. Create a new Job before building another project.")
+        retryable_collision = (
+            metadata.get("buildStarted") is True
+            and is_retryable_project_name_collision(folder)
+        )
+        if metadata.get("buildStarted") is True and not retryable_collision:
+            raise HTTPException(status_code=409, detail="This Job already entered a build attempt that may have created output; automatic retry is blocked.")
+        if retryable_collision and project_name.casefold() == str(metadata.get("projectName") or "").casefold():
+            raise HTTPException(status_code=409, detail="The previous EPLAN project name already exists. Enter a different project name before retrying this Job.")
         images = metadata.get("images")
         if not isinstance(images, list) or not (1 <= len(images) <= 150):
             raise HTTPException(status_code=422, detail="The Job must contain between 1 and 150 source images")
@@ -659,6 +704,18 @@ async def create_reference_model(job_id: str, request: FastAPIRequest) -> dict[s
         for page, page_number in zip(page_items, proposed_numbers):
             page["pageNumber"] = page_number
 
+        if retryable_collision:
+            previous_result_path = folder / "result.json"
+            previous_result = json.loads(previous_result_path.read_text(encoding="utf-8"))
+            attempts_folder = folder / "attempts"
+            attempts_folder.mkdir(parents=True, exist_ok=True)
+            attempt_stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+            save_json_atomic(attempts_folder / f"build_failure_{attempt_stamp}.json", previous_result)
+            previous_result_path.unlink(missing_ok=True)
+            (folder / "validation.json").unlink(missing_ok=True)
+            metadata["buildStarted"] = False
+            metadata.pop("retryableBuildFailure", None)
+
         model = {
             "schemaVersion": "1.0",
             "jobId": canonical,
@@ -670,11 +727,13 @@ async def create_reference_model(job_id: str, request: FastAPIRequest) -> dict[s
         metadata["modelReady"] = True
         metadata["validated"] = False
         metadata["status"] = "reference_model_created"
+        metadata["updatedAt"] = datetime.now(timezone.utc).isoformat()
         write_job(folder, metadata)
 
     return {
         "ok": True,
         "jobId": canonical,
+        "retriedAfterSafeNameCollision": retryable_collision,
         "mode": "source_image_reference",
         "projectName": project_name,
         "pageCount": len(page_items),
