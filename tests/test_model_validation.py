@@ -1118,6 +1118,7 @@ def test_local_vision_panel_calls_job_analysis_and_renders_authenticated_preview
     assert "'/v1/jobs/' + encodeURIComponent(activeJob.jobId) + '/analyze'" in html
     assert "'/v1/jobs/' + encodeURIComponent(activeJob.jobId) + '/analysis'" in html
     assert "analysis/previews/" in html
+    assert "summary.circularShapeCandidates" in html
     assert "URL.createObjectURL(blob)" in html
     assert "No symbol or electrical connection" not in html
 
@@ -1183,6 +1184,7 @@ def _synthetic_electrical_image_bytes():
     draw.line((100, 450, 1180, 450), fill="black", width=5)
     draw.line((640, 140, 640, 820), fill="black", width=5)
     draw.rectangle((300, 240, 460, 640), outline="black", width=5)
+    draw.ellipse((775, 375, 825, 425), outline="black", width=5)
     draw.text((70, 55), "2M3 U V W PE", fill="black")
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
@@ -1214,6 +1216,9 @@ def test_local_vision_extracts_geometric_candidates_without_claiming_symbols_or_
     assert 0 < geometry_roi["top"] < geometry_roi["bottom"] < result["image"]["heightPx"]
     assert result["lineSegments"]
     assert all(item["verified"] is False for item in result["lineSegments"])
+    assert result["shapeAnalysis"]["status"] == "geometric_candidates"
+    assert result["shapeAnalysis"]["circleCandidateCount"] >= 1
+    assert all(item["verified"] is False for item in result["shapeAnalysis"]["circleCandidates"])
     assert result["symbolAnalysis"]["status"] == "not_configured"
     assert result["symbolAnalysis"]["candidates"] == []
     assert result["electricalConnections"] == []
