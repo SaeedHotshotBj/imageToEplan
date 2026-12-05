@@ -24,11 +24,12 @@
 - Endpointهای احراز هویت‌شدهٔ Analyze/Analysis/Preview برای Job اضافه شدند؛ پردازش تصویر هیچ درخواست بیرونی ندارد، فایل model.json را تغییر نمی‌دهد و هیچ سمبل/اتصال تأییدشده تولید نمی‌کند.
 - پنل محلی انتخاب صفحات برای پردازش را دارد؛ فیلد خالی همه صفحات و مقدار نمونه 17 فقط صفحه 17 را تحلیل می‌کند. OCR به‌صورت پیش‌فرض خاموش است.
 - Add-in پیش از ایجاد سمبل در پروژه خروجی جدید، Masterdata.CompleteProject را اجرا می‌کند، کتابخانهٔ نماد را در صورت نیاز از System Master Data به همان پروژه کپی می‌کند و FunctionDefinition یک Function موقت را بررسی می‌کند. گزارش Build این دو وضعیت را ثبت می‌کند.
+- برای ساخت Function از overload غیر Deprecated یعنی `Function.Create(Project, SymbolVariant)` استفاده می‌شود و سپس `Function.Page` روی صفحهٔ مقصد قرار می‌گیرد؛ overload قدیمی `Create(Page, SymbolVariant)` که در API 2.9 Deprecated است و ممکن است FunctionDefinition نامعتبر بسازد، دیگر فراخوانی نمی‌شود.
 - RESTORE_SOURCE.bat برای حفظ قابلیت جدید، اکنون api/app/local_vision.py، api/requirements.txt و مستندات پردازش محلی را از bootstrap-overrides نیز بازیابی می‌کند؛ فایل ZIP بوت‌استرپ بدون تغییر مانده است.
 
 ## آزمون‌های قابل اجرا در این محیط
 
-- `python -m pytest -q`: ۶۰ تست موفق، ۲ هشدار (GitHub Actions، اجرای 2026-12-05 پس از اصلاح مسیر گزارش M3).
+- `python -m pytest -q`: ۶۳ تست موفق، ۲ هشدار (GitHub Actions، اجرای 2026-12-05 پس از اصلاح مسیر گزارش M3).
 - مرحلهٔ Parser رسمی PowerShell در GitHub Actions: موفق.
 - استخراج و بررسی نحوی JavaScript پنل وب با `node --check`: موفق.
 - فایل مدل JSON با Draft 2020-12 و تست‌های اتصال native: موفق.
