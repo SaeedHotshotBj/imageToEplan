@@ -157,7 +157,13 @@ def analyze_image_file(
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
     enhanced = clahe.apply(gray)
     blurred = cv2.GaussianBlur(enhanced, (3, 3), 0)
-    odd_block = min(51, max(15, (min(processed_width, processed_height) // 35) | 1))
+    minimum_side = min(processed_width, processed_height)
+    if minimum_side < 3:
+        raise ValueError("Image is too small for stable local threshold analysis; minimum side must be at least 3 pixels.")
+    odd_block = min(51, max(3, (minimum_side // 35) | 1))
+    if odd_block > minimum_side:
+        odd_block = minimum_side if minimum_side % 2 == 1 else minimum_side - 1
+    odd_block = max(3, odd_block)
     threshold = cv2.adaptiveThreshold(
         blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
         cv2.THRESH_BINARY_INV, odd_block, 11,
@@ -277,10 +283,14 @@ def analyze_image_file(
         width = int(round(item["widthPx"] * scale))
         height = int(round(item["heightPx"] * scale))
         cv2.rectangle(overlay, (x, y), (x + width, y + height), (180, 80, 255), 1, cv2.LINE_AA)
-    if not cv2.imwrite(str(preview_dir / clean_name), clean):
-        raise OSError("Could not write cleaned image preview")
-    if not cv2.imwrite(str(preview_dir / overlay_name), overlay):
-        raise OSError("Could not write line/region overlay preview")
+    encoded_clean_ok, encoded_clean = cv2.imencode(".png", clean)
+    if not encoded_clean_ok:
+        raise OSError("Could not encode cleaned image preview")
+    (preview_dir / clean_name).write_bytes(encoded_clean.tobytes())
+    encoded_overlay_ok, encoded_overlay = cv2.imencode(".png", overlay)
+    if not encoded_overlay_ok:
+        raise OSError("Could not encode line/region overlay preview")
+    (preview_dir / overlay_name).write_bytes(encoded_overlay.tobytes())
 
     return {
         "pageNumber": int(page_number),
