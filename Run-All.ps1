@@ -465,10 +465,27 @@ try {
     $caps = Invoke-Bridge 'GET' '/image-project/capabilities' $null 60
     if ($caps.ok -ne $true -or $caps.apiGeneration -ne '2.9') { throw ('Add-in capabilities action failed: ' + ($caps | ConvertTo-Json -Compress -Depth 6)) }
     $nativeObjects = @($caps.supportedNativeObjects)
-    if ($nativeObjects -notcontains 'SourcePageImage') {
-        throw 'The active EPLAN Add-in is an older build and does not support source-image reference pages. Close every EPLAN window completely, confirm Eplan.exe/W3u.exe have exited, then run RUN.bat again so the updated Add-in is loaded into a fresh EPLAN process.'
+    $nativeProperties = @($caps.nativeFunctionProperties)
+    $missingNativeObjects = @('SourcePageImage','DynamicConnectionLine') | Where-Object { $nativeObjects -notcontains $_ }
+    $missingNativeProperties = @('FUNC_CONNECTIONDESIGNATION') | Where-Object { $nativeProperties -notcontains $_ }
+    $connectionGeneration = [string]$caps.connectionGeneration
+    $pinIndexing = [string]$caps.connectionEndpointIndexing
+    $designationIndexing = [string]$caps.pinDesignationIndexing
+    $capabilityProblems = @()
+    if ($missingNativeObjects.Count -gt 0) { $capabilityProblems += ('missing native objects: ' + ($missingNativeObjects -join ', ')) }
+    if ($caps.electricalConnections -ne $true) { $capabilityProblems += 'electricalConnections is not true' }
+    if ($connectionGeneration -ne 'DynamicConnectionLine + Generate.Connections(Project)') { $capabilityProblems += ('unexpected connectionGeneration: ' + $connectionGeneration) }
+    if ($missingNativeProperties.Count -gt 0) { $capabilityProblems += ('missing native Function properties: ' + ($missingNativeProperties -join ', ')) }
+    if ([string]::IsNullOrWhiteSpace($pinIndexing) -or $pinIndexing -notmatch 'Function\.Pins') { $capabilityProblems += 'logical Function.Pins endpoint indexing is not advertised' }
+    if ([string]::IsNullOrWhiteSpace($designationIndexing) -or $designationIndexing -notmatch 'FUNC_CONNECTIONDESIGNATION') { $capabilityProblems += 'native pin designation indexing is not advertised' }
+    if ($capabilityProblems.Count -gt 0) {
+        $summary = $caps | ConvertTo-Json -Compress -Depth 8
+        throw ("The active EPLAN Add-in is stale or does not include the native electrical writer. " +
+            ($capabilityProblems -join '; ') +
+            ". Capabilities returned: " + $summary +
+            ". Close every EPLAN window, confirm Eplan.exe/W3u.exe have exited, then run GET_FROM_GIT.bat followed by RUN.bat. See RUN-ALL.log and Bridge\bin\bridge.log.")
     }
-    Write-Host "EPLAN Add-in is responding and SourcePageImage is supported. Templates found: $(@($caps.templates).Count)" -ForegroundColor Green
+    Write-Host "EPLAN Add-in native writer verified (DynamicConnectionLine + Generate.Connections; FUNC_CONNECTIONDESIGNATION). Templates found: $(@($caps.templates).Count)" -ForegroundColor Green
     if (@($caps.templates).Count -eq 0) { Write-Warning 'EPLAN reports no .ept templates. Install/configure a project template before building.' }
 
     Write-Step '6/8 - Create the authenticated local API configuration'
