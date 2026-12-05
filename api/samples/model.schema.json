@@ -294,7 +294,7 @@
           "connections": {
             "type": "array",
             "maxItems": 5000,
-            "description": "Verified native pin-to-pin electrical routes. These are not decorative graphicsLines. Endpoints reference the stable page-local symbol id and zero-based index of Function.GraphicalConnectionPoints. Intermediate waypoints are absolute page coordinates in mm; the writer derives exact endpoint coordinates from the EPLAN symbol variant.",
+            "description": "Verified native pin-to-pin electrical routes. These are not decorative graphicsLines. Endpoints reference the stable page-local symbol id and zero-based index of Function.Pins (logical function connection points); each logical pin must map to a graphical symbol point through Pin.SymbolConnPoint. Intermediate waypoints are absolute page coordinates in mm; the writer derives exact endpoint coordinates from the EPLAN symbol variant.",
             "items": {
               "type": "object",
               "required": [
