@@ -1265,8 +1265,8 @@ def test_orientation_coordinate_mapping_round_trips_source_points_and_boxes():
     for rotation, box in {
         0: (10.0, 20.0, 10.0, 8.0),
         180: (79.0, 31.0, 10.0, 8.0),
-        90: (31.0, 79.0, 8.0, 10.0),
-        -90: (20.0, 10.0, 8.0, 10.0),
+        90: (20.0, 79.0, 8.0, 10.0),
+        -90: (31.0, 10.0, 8.0, 10.0),
     }.items():
         mapped_box = _map_box_to_source(
             *box, rotation, source_width, source_height, 1.0,
