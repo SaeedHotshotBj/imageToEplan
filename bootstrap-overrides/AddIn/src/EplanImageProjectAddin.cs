@@ -366,7 +366,7 @@ internal static class ImageProjectWorkflow
                             throw new InvalidDataException("Invalid pin designation entry for symbol " + GetString(Get(symbolSpec, "deviceTag")));
                         int logicalPinIndex = GetInt(Get(pinDesignation, "pinIndex"));
                         Pin logicalPin = GetFunctionPin(function, logicalPinIndex,
-                            "Pin designation for " + GetString(Get(symbolSpec, "deviceTag")));
+                            "Pin designation for " + GetString(Get(symbolSpec, "deviceTag")), false);
                         string designation = GetString(Get(pinDesignation, "designation"));
                         if (String.IsNullOrWhiteSpace(designation))
                             throw new InvalidDataException("Empty logical pin designation for symbol " + GetString(Get(symbolSpec, "deviceTag")));
@@ -574,14 +574,16 @@ internal static class ImageProjectWorkflow
         return result;
     }
 
-    private static Pin GetFunctionPin(Function function, int pinIndex, string label)
+    private static Pin GetFunctionPin(Function function, int pinIndex, string label, bool requireSymbolConnPoint = true)
     {
         if (function == null) throw new InvalidDataException(label + ": symbol function is missing.");
         Pin[] pins = function.Pins;
         if (pins == null || pinIndex < 0 || pinIndex >= pins.Length)
             throw new InvalidDataException(label + ": pinIndex " + pinIndex + " is outside the actual logical Function.Pins range.");
         Pin pin = pins[pinIndex];
-        if (pin == null || pin.SymbolConnPoint == null)
+        if (pin == null)
+            throw new InvalidDataException(label + ": logical Function.Pins[" + pinIndex + "] is null.");
+        if (requireSymbolConnPoint && pin.SymbolConnPoint == null)
             throw new InvalidDataException(label + ": logical Function.Pins[" + pinIndex + "] has no SymbolConnPoint mapping.");
         return pin;
     }
