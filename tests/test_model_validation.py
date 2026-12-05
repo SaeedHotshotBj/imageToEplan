@@ -594,3 +594,142 @@ def test_health_endpoint_identifies_the_actual_package_root():
     response = TestClient(api.app).get("/health")
     assert response.status_code == 200
     assert Path(response.json()["packageRoot"]).resolve() == api.PACKAGE_DIR.resolve()
+
+
+
+def test_safe_project_name_collision_can_retry_same_reference_job_without_reupload(tmp_path, monkeypatch):
+    import json
+    import uuid
+    from fastapi.testclient import TestClient
+    from app import main as api
+
+    workspace = tmp_path / "workspace"
+    config_path = tmp_path / "api_config.json"
+    template = tmp_path / "GB_tpl001.ept"
+    template.write_bytes(b"test template")
+    config_path.write_text(json.dumps({
+        "api_token": "C" * 64,
+        "bridge_config_path": str(tmp_path / "bridge.config.json"),
+        "workspace_root": str(workspace),
+    }), encoding="utf-8")
+    monkeypatch.setattr(api, "CONFIG_PATH", config_path)
+
+    job_id = str(uuid.uuid4())
+    job_folder = workspace / "jobs" / job_id
+    source_folder = job_folder / "source"
+    source_folder.mkdir(parents=True)
+    (job_folder / "attempts").mkdir()
+    (source_folder / "page_001.jpg").write_bytes(b"source-image")
+    meta = {
+        "jobId": job_id, "projectName": "project123", "status": "build_failed",
+        "createdAt": "2026-12-05T00:00:00+00:00", "updatedAt": "2026-12-05T00:00:00+00:00",
+        "imageCount": 1, "totalBytes": 12, "modelReady": True, "validated": True,
+        "buildStarted": True,
+        "images": [
+            {"index": 1, "originalName": "photo_1.jpg", "storedName": "page_001.jpg",
+             "inferredPageNumber": 1, "width": 1280, "height": 960},
+        ],
+        "archives": [],
+    }
+    (job_folder / "job.json").write_text(json.dumps(meta), encoding="utf-8")
+    failed_result = {
+        "ok": False,
+        "stage": "build_result_verification_failed",
+        "error": "System.IO.IOException: The target EPLAN project already exists. Choose a different project.name; existing data will not be overwritten.",
+        "detail": "System.IO.IOException: The target EPLAN project already exists.",
+        "partialProjectMayExist": False,
+        "pagesCreatedBeforeFailure": 0,
+        "sourcePageImagesCreatedBeforeFailure": 0,
+        "nativeSymbolsCreatedBeforeFailure": 0,
+        "textObjectsCreatedBeforeFailure": 0,
+        "graphicalLineSegmentsCreatedBeforeFailure": 0,
+        "electricalConnectionsCreatedBeforeFailure": 0,
+        "instruction": "No output project was created.",
+    }
+    (job_folder / "result.json").write_text(json.dumps(failed_result), encoding="utf-8")
+
+    def fake_bridge_request(method, path, payload=None, timeout=30):
+        if method == "GET" and path == "/image-project/capabilities":
+            return {"ok": True, "templates": [{"name": "GB_tpl001", "path": str(template)}]}
+        raise AssertionError("Unexpected Bridge call: " + method + " " + path)
+    monkeypatch.setattr(api, "bridge_request", fake_bridge_request)
+
+    client = TestClient(api.app)
+    headers = {"Authorization": "Bearer " + "C" * 64}
+
+    latest = client.get("/v1/latest-job", headers=headers)
+    assert latest.status_code == 200
+    assert latest.json()["jobId"] == job_id
+    assert latest.json()["retryableBuildFailure"] is True
+
+    prepared = client.post(
+        f"/v1/jobs/{job_id}/reference-model",
+        headers=headers,
+        json={"project_name": "project123_images_ref_20261205_1125", "templatePath": str(template)},
+    )
+    assert prepared.status_code == 200, prepared.text
+    assert prepared.json()["retriedAfterSafeNameCollision"] is True
+
+    updated_meta = client.get(f"/v1/jobs/{job_id}", headers=headers).json()
+    assert updated_meta["buildStarted"] is False
+    assert updated_meta["projectName"] == "project123_images_ref_20261205_1125"
+    assert (job_folder / "result.json").exists() is False
+    archived_failures = list((job_folder / "attempts").glob("build_failure_*.json"))
+    assert len(archived_failures) == 1
+    assert json.loads(archived_failures[0].read_text(encoding="utf-8"))["partialProjectMayExist"] is False
+
+    model = client.get(f"/v1/jobs/{job_id}/model", headers=headers).json()
+    assert model["project"]["name"] == "project123_images_ref_20261205_1125"
+    latest_after_retry = client.get("/v1/latest-job", headers=headers).json()
+    assert latest_after_retry["jobId"] == job_id
+    assert latest_after_retry.get("retryableBuildFailure") is None
+
+
+def test_partial_eplan_build_failure_is_never_reopened_for_automatic_retry(tmp_path, monkeypatch):
+    import json
+    import uuid
+    from fastapi.testclient import TestClient
+    from fastapi import HTTPException
+    from app import main as api
+
+    workspace = tmp_path / "workspace"
+    config_path = tmp_path / "api_config.json"
+    template = tmp_path / "GB_tpl001.ept"
+    template.write_bytes(b"test template")
+    config_path.write_text(json.dumps({
+        "api_token": "P" * 64,
+        "bridge_config_path": str(tmp_path / "bridge.config.json"),
+        "workspace_root": str(workspace),
+    }), encoding="utf-8")
+    monkeypatch.setattr(api, "CONFIG_PATH", config_path)
+
+    job_id = str(uuid.uuid4())
+    job_folder = workspace / "jobs" / job_id
+    source_folder = job_folder / "source"
+    source_folder.mkdir(parents=True)
+    (source_folder / "page_001.jpg").write_bytes(b"source-image")
+    (job_folder / "job.json").write_text(json.dumps({
+        "jobId": job_id, "projectName": "project123", "status": "build_failed",
+        "imageCount": 1, "buildStarted": True,
+        "images": [{"storedName": "page_001.jpg", "originalName": "photo_1.jpg", "width": 1280, "height": 960}],
+    }), encoding="utf-8")
+    (job_folder / "result.json").write_text(json.dumps({
+        "ok": False, "stage": "build_result_verification_failed",
+        "error": "The target EPLAN project already exists.",
+        "partialProjectMayExist": True,
+        "pagesCreatedBeforeFailure": 1,
+        "instruction": "Inspect the output before retrying.",
+    }), encoding="utf-8")
+
+    client = TestClient(api.app)
+    headers = {"Authorization": "Bearer " + "P" * 64}
+    latest = client.get("/v1/latest-job", headers=headers)
+    assert latest.status_code == 200
+    assert latest.json()["found"] is False
+
+    response = client.post(
+        f"/v1/jobs/{job_id}/reference-model",
+        headers=headers,
+        json={"project_name": "project123_retry", "templatePath": str(template)},
+    )
+    assert response.status_code == 409
