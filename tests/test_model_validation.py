@@ -882,7 +882,7 @@ def test_addin_symbol_pin_catalog_is_read_only_and_reports_logical_to_graphical_
     assert "variant.ConnectionPoints" in source
     assert "transientFunction.CreateTransient(project, variant)" in source
     assert "Pin[] logicalPins = transientFunction.Pins" in source
-    assert "pin.SymbolConnectionPoint" in source
+    assert "pin.SymbolConnPoint" in source
     assert '"functionPinCount"' in source
     assert '"graphicalConnectionPointCount"' in source
     assert '"pinIndexContract"' in source
@@ -894,8 +894,8 @@ def test_addin_symbol_pin_catalog_is_read_only_and_reports_logical_to_graphical_
 def test_addin_native_connection_verification_checks_logical_pin_and_graphical_mapping():
     source = (ROOT / "AddIn" / "src" / "EplanImageProjectAddin.cs").read_text(encoding="utf-8")
     assert "Pin[] pins = function.Pins" in source
-    assert "pin.SymbolConnectionPoint == null" in source
+    assert "pin.SymbolConnPoint == null" in source
     assert "startPin.Index == sourcePinIndex" in source
     assert "endPin.Index == targetPinIndex" in source
-    assert "startPoint.Equals(expectedSourcePin.SymbolConnectionPoint)" in source
-    assert "endPoint.Equals(expectedTargetPin.SymbolConnectionPoint)" in source
+    assert "startPoint.Equals(expectedSourcePin.SymbolConnPoint)" in source
+    assert "endPoint.Equals(expectedTargetPin.SymbolConnPoint)" in source
