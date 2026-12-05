@@ -871,8 +871,8 @@ def test_addin_native_writer_uses_real_eplan_connection_objects_and_exact_pin_ve
     assert "connectionLine.SetGraphics(route[i], route[i + 1]);" in source
     assert "new Generate().Connections(createdProject);" in source
     assert "HasNativeConnection(fromFunction, fromPinIndex, toFunction, toPinIndex)" in source
-    assert "startPoint.Index == sourcePinIndex" in source
-    assert "endPoint.Index == targetPinIndex" in source
+    assert "startPin.Index == sourcePinIndex" in source
+    assert "endPin.Index == targetPinIndex" in source
     assert "GetInstalledFunctionPinCatalog(currentProject, symbolSpec)" in source
 
 
