@@ -939,7 +939,7 @@ def test_addin_copies_system_symbol_library_into_output_project_before_function_
     assert 'String.Equals(Path.GetExtension(fileName), ".slk"' in helper
     assert "masterData.AddToProjectEx(project, requestedFiles)" in helper
     assert "new SymbolLibrary(project, libraryName)" in helper
-    assert "symbol library '" in helper
+    assert "Symbol library '" in helper
     assert "could not add symbol library" in helper
 
 
