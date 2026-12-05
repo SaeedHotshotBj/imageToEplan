@@ -702,6 +702,7 @@ def _analyze_job_images(canonical: str, payload: dict[str, Any]) -> dict[str, An
                 "pagesFailed": failed,
                 "lineCandidates": sum(len(item.get("lineSegments", [])) for item in page_reports),
                 "junctionCandidates": sum(len(item.get("junctionCandidates", [])) for item in page_reports),
+                "circularShapeCandidates": sum(len((item.get("shapeAnalysis") or {}).get("circleCandidates", [])) for item in page_reports),
                 "textCandidates": sum(len((item.get("textAnalysis") or {}).get("items", [])) for item in page_reports),
                 "verifiedSymbols": 0,
                 "verifiedElectricalConnections": 0,
