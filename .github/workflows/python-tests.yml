@@ -22,7 +22,13 @@ jobs:
           $tokens = $null
           $errors = $null
           $launcherAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'Run-All.ps1'), [ref]$tokens, [ref]$errors)
-          if ($errors.Count -gt 0) { $errors | Format-List; exit 1 }
+          if ($errors.Count -gt 0) {
+              $errors | ForEach-Object {
+                  Write-Host ("PowerShell parse error at line " + $_.Extent.StartLineNumber + ", column " + $_.Extent.StartColumnNumber + ": " + $_.Message)
+                  Write-Host ("Offending text: " + $_.Extent.Text)
+              }
+              exit 1
+          }
 
           # Exercise the same quoted-path extraction rule against an EPLAN-style
           # launch command. The real launcher function is separately syntax-checked
