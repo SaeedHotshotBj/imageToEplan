@@ -87,6 +87,8 @@ internal static class ImageProjectWorkflow
                 { "supportedPageTypes", new string[] { "Circuit" } },
                 { "supportedNativeObjects", new string[] { "SymbolReference/Function", "Text", "GraphicLine", "DynamicConnectionLine", "SourcePageImage" } },
                 { "electricalConnections", true },
+                { "nativeFunctionProperties", new string[] { "FUNC_CONNECTIONDESIGNATION" } },
+                { "pinDesignationIndexing", "Zero-based logical Function.Pins index in model; mapped to EPLAN FUNC_CONNECTIONDESIGNATION[pinIndex + 1]." },
                 { "connectionGeneration", "DynamicConnectionLine + Generate.Connections(Project)" },
                 { "connectionEndpointIndexing", "Zero-based index into Function.Pins (logical function connection points); each logical pin must map to a graphical symbol connection point through Pin.SymbolConnPoint." },
                 { "notes", new string[] { "Only verified model objects are written.", "SourcePageImage mode places the original scan image on an EPLAN page as a raster reference.", "A raster reference page is not a vectorized schematic.", "GraphicLine remains decorative; native wires use DynamicConnectionLine and are regenerated through Generate.Connections(Project).", "Every native wire must identify two verified symbol IDs and zero-based pin indexes; waypoint geometry is not substituted for endpoint pins." } }
