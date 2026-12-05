@@ -13,6 +13,7 @@ This package uses the official EPLAN Platform API 2.9 patterns:
 - `Pin.SymbolConnPoint` maps a logical `Pin` to the underlying graphical symbol connection point; its `Location` supplies the point used to draw the connection route.
 - `Connection.StartPin` / `EndPin` and `StartSymbolConnPoint` / `EndSymbolConnPoint` to verify that the generated connection ends at the exact requested logical pins and their graphical mapping.
 - `Function.CreateTransient(Project, SymbolVariant)` to inspect the installed function-pin mapping without placing a Function on a page.
+- The read-only M3 pin catalog is embedded in the already-registered `EplanImageProjectCapabilities` action. A separate `IEplAction` is deliberately not used for pin diagnostics, avoiding a second action-registration dependency in EPLAN.
 - `Function.Properties.FUNC_CONNECTIONDESIGNATION[index]` to persist each verified logical pin designation as an EPLAN Function property. The model uses a zero-based `Function.Pins` index and the Add-in maps it to the one-based property-list index `pinIndex + 1`, following the official Function API example.
 - `Edit.Rotate(Placement[], PointD, double)` for supported quarter-turn rotation of logical symbol placements.
 
@@ -41,6 +42,6 @@ Native connection writing is now implemented in the Add-in source as a separate 
 
 This is not yet a claim of runtime success on the target machine: the Add-in must still be compiled against the installed EPLAN 2022 DLLs and exercised in an actual EPLAN project. The documented classes and method signatures are from EPLAN's 2022 API reference.
 
-The `pinIndex` in this repository's model is the zero-based index into `Function.Pins`, not `Function.GraphicalConnectionPoints`. EPLAN distinguishes logical Function pins from graphical symbol connection points. `Pin.SymbolConnPoint` must be non-null for a routeable logical pin. The read-only M3 catalog reports both arrays and their mapping.
+The `GET /image-project/symbol-pins` Bridge route invokes the same `EplanImageProjectCapabilities` action and returns its embedded `symbolPinCatalog` object; it does not dispatch a second action. The `pinIndex` in this repository's model is the zero-based index into `Function.Pins`, not `Function.GraphicalConnectionPoints`. EPLAN distinguishes logical Function pins from graphical symbol connection points. `Pin.SymbolConnPoint` must be non-null for a routeable logical pin. The read-only M3 catalog reports both arrays and their mapping.
 
 The API Add-in has not been compiled against the user's EPLAN installation in this Linux build environment. The one-button Windows launcher compiles it against the local EPLAN 2022 DLLs and verifies the capabilities action before the local API is started.
