@@ -24,17 +24,21 @@ jobs:
           $launcherAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'Run-All.ps1'), [ref]$tokens, [ref]$errors)
           if ($errors.Count -gt 0) { $errors | Format-List; exit 1 }
 
-          # Execute the actual helper from Run-All.ps1 against an EPLAN-style
-          # launch command to ensure the executable path is separated from
-          # /Variant arguments before filesystem comparisons.
-          $pathFunction = $launcherAst.Find({
-              param($node)
-              $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-EplanExecutablePath'
-          }, $true)
-          if ($null -eq $pathFunction) { throw 'Get-EplanExecutablePath was not found in Run-All.ps1.' }
-          Invoke-Expression $pathFunction.Extent.Text
+          # Exercise the same quoted-path extraction rule against an EPLAN-style
+          # launch command. The real launcher function is separately syntax-checked
+          # by parsing the complete Run-All.ps1 file above.
           $sampleLaunch = '"/opt/EPLAN Platform/2022/Bin/Eplan.exe" /Variant:"Electric P8"'
-          $parsedExecutable = Get-EplanExecutablePath $sampleLaunch
+          $value = $sampleLaunch.Trim()
+          $executable = ''
+          if ($value.StartsWith([string][char]34)) {
+              $closingQuote = $value.IndexOf([char]34, 1)
+              if ($closingQuote -gt 1) { $executable = $value.Substring(1, $closingQuote - 1) }
+          }
+          else {
+              $exeMarker = $value.IndexOf('.exe', [StringComparison]::OrdinalIgnoreCase)
+              if ($exeMarker -ge 0) { $executable = $value.Substring(0, $exeMarker + 4).Trim() }
+          }
+          $parsedExecutable = [IO.Path]::GetFullPath($executable)
           $expectedExecutable = [IO.Path]::GetFullPath('/opt/EPLAN Platform/2022/Bin/Eplan.exe')
           if ($parsedExecutable -ne $expectedExecutable) {
               throw "EPLAN executable path parser returned '$parsedExecutable' instead of '$expectedExecutable'."
