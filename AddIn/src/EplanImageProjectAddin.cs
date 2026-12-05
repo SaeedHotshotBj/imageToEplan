@@ -3,6 +3,7 @@
 // never OCRs images and never invents electrical connectivity.
 using System;
 using System.Collections;
+using System.Collections.Specialized;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -371,7 +372,7 @@ internal static class ImageProjectWorkflow
                     {
                         // A template project may not have this library stored in its project
                         // master data. Fall back to the installed system master-data pool.
-                        libraryLease = OpenSymbolLibrary(createdProject, libraryName);
+                        libraryLease = OpenProjectSymbolLibraryForBuild(createdProject, libraryName);
                         symbolLibraryCache.Add(libraryName, libraryLease);
                         openedSymbolLibraries.Add(libraryLease);
                     }
@@ -632,6 +633,93 @@ internal static class ImageProjectWorkflow
                 new AggregateException(
                     projectLookupError ?? new InvalidOperationException("Project-library lookup was not attempted."),
                     systemLookupError));
+        }
+    }
+
+    // Build-time resolution is deliberately stricter than the read-only preflight:
+    // persistent Functions must use a symbol library stored in the target project.
+    // A library opened only from the system master-data pool is sufficient for
+    // transient inspection, but was rejected by Function.Create on a new project.
+    private static SymbolLibraryLease OpenProjectSymbolLibraryForBuild(Project project, string libraryName)
+    {
+        if (project == null) throw new ArgumentNullException("project");
+        Exception projectLookupError;
+        try
+        {
+            return new SymbolLibraryLease(new SymbolLibrary(project, libraryName), false);
+        }
+        catch (Exception ex)
+        {
+            projectLookupError = ex;
+        }
+
+        Masterdata masterData = new Masterdata();
+        try
+        {
+            StringCollection systemEntries = masterData.SystemEntries;
+            string libraryFileName = null;
+            if (systemEntries != null)
+            {
+                foreach (string entry in systemEntries)
+                {
+                    string fileName = Path.GetFileName(entry);
+                    if (String.Equals(Path.GetExtension(fileName), ".slk", StringComparison.OrdinalIgnoreCase) &&
+                        String.Equals(Path.GetFileNameWithoutExtension(fileName), libraryName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        libraryFileName = fileName;
+                        break;
+                    }
+                }
+            }
+
+            if (String.IsNullOrEmpty(libraryFileName))
+                throw new InvalidOperationException(
+                    "The system master-data pool does not list the required symbol library file '" +
+                    libraryName + ".slk'. Initial project lookup: " + projectLookupError.Message);
+
+            StringCollection requestedFiles = new StringCollection();
+            requestedFiles.Add(libraryFileName);
+            Hashtable importErrors = masterData.AddToProjectEx(project, requestedFiles);
+            if (importErrors != null && importErrors.Count > 0)
+            {
+                List<string> details = new List<string>();
+                foreach (DictionaryEntry item in importErrors)
+                {
+                    details.Add(Convert.ToString(item.Key, CultureInfo.InvariantCulture) + ": " +
+                        (item.Value == null ? "unknown import error" : item.Value.ToString()));
+                }
+                throw new InvalidOperationException(
+                    "EPLAN could not add symbol library '" + libraryFileName +
+                    "' to the new output project: " + String.Join(" | ", details.ToArray()));
+            }
+        }
+        catch (Exception importError)
+        {
+            throw new InvalidOperationException(
+                "Symbol library '" + libraryName +
+                "' is not stored in the new output project, and copying it from EPLAN system master data failed. " +
+                "Initial project lookup: " + projectLookupError.Message +
+                " System-to-project import: " + importError.Message,
+                importError);
+        }
+        finally
+        {
+            try { masterData.Dispose(); }
+            catch { }
+        }
+
+        try
+        {
+            return new SymbolLibraryLease(new SymbolLibrary(project, libraryName), false);
+        }
+        catch (Exception reopenError)
+        {
+            throw new InvalidOperationException(
+                "EPLAN reported that symbol library '" + libraryName +
+                "' was copied to the output project, but the project library could not be reopened. " +
+                "Initial project lookup: " + projectLookupError.Message +
+                " Reopen detail: " + reopenError.Message,
+                reopenError);
         }
     }
 
