@@ -903,6 +903,25 @@ def test_addin_native_writer_uses_real_eplan_connection_objects_and_exact_pin_ve
     assert "GetInstalledFunctionPinCatalog(currentProject, symbolSpec)" in source
 
 
+def test_addin_resolves_symbol_libraries_from_project_or_system_masterdata():
+    source = (ROOT / "AddIn" / "src" / "EplanImageProjectAddin.cs").read_text(encoding="utf-8")
+    helper_start = source.index("private static SymbolLibraryLease OpenSymbolLibrary")
+    helper_end = source.index("private static List<Dictionary<string, object>> GetInstalledFunctionPinCatalog", helper_start)
+    helper = source[helper_start:helper_end]
+    assert "new SymbolLibrary(project, libraryName)" in helper
+    assert "new SymbolLibrary()" in helper
+    assert "systemLibrary.Initialize(libraryName)" in helper
+    assert "systemLibrary.Close" not in helper
+    assert "could not be opened from either the target project or EPLAN's system master-data pool" in helper
+    build_start = source.index("public static bool BuildCurrentJob()")
+    build_end = source.index("private static SymbolLibraryLease OpenSymbolLibrary", build_start)
+    build = source[build_start:build_end]
+    assert "OpenSymbolLibrary(createdProject, libraryName)" in build
+    assert "symbolLibraryCache" in build
+    assert "openedSymbolLibraries[i].Dispose()" in build
+    assert "finally" in build
+
+
 def test_addin_embeds_read_only_symbol_pin_catalog_in_capabilities_action():
     source = (ROOT / "AddIn" / "src" / "EplanImageProjectAddin.cs").read_text(encoding="utf-8")
     assert 'Name = "EplanImageProjectCapabilities"' in source
