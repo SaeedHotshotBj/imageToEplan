@@ -1206,6 +1206,10 @@ def _synthetic_title_block_image():
         draw.line((50, y, 1150, y), fill=0, width=4)
     for x in (220, 500, 700, 930):
         draw.line((x, 680, x, 860), fill=0, width=4)
+    # A few central drawing features provide geometry outside the title-block band.
+    draw.line((120, 450, 1080, 450), fill=0, width=4)
+    draw.line((600, 300, 600, 620), fill=0, width=4)
+    draw.ellipse((760, 420, 820, 480), outline=0, width=4)
     return image
 
 
@@ -1275,6 +1279,37 @@ def test_orientation_coordinate_mapping_round_trips_source_points_and_boxes():
             *box, rotation, source_width, source_height, 1.0,
         )
         assert mapped_box == (10.0, 20.0, 10.0, 8.0)
+
+
+
+def test_analysis_auto_corrects_inverted_page_on_copy_and_maps_geometry_to_source(tmp_path):
+    import hashlib
+    from app.local_vision import analyze_image_file
+
+    source_image = _synthetic_title_block_image().rotate(180, expand=True).convert("RGB")
+    source_path = tmp_path / "inverted_page.png"
+    source_image.save(source_path)
+    source_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
+
+    result = analyze_image_file(
+        source_path,
+        page_number=17,
+        preview_directory=tmp_path / "auto_previews",
+        max_dimension=1200,
+        run_ocr=False,
+    )
+
+    orientation = result["preprocessing"]["orientationDetection"]
+    assert orientation["status"] == "confident"
+    assert orientation["recommendedRotationDeg"] == 180
+    assert orientation["appliedRotationDeg"] == 180
+    assert orientation["appliedToAnalysis"] is True
+    assert orientation["sourceImageChanged"] is False
+    assert result["image"]["analysisRotationDeg"] == 180
+    assert result["lineSegments"]
+    assert all(item["coordinateFrame"] == "original-image-pixels" for item in result["lineSegments"])
+    assert hashlib.sha256(source_path.read_bytes()).hexdigest() == source_hash
+    assert (tmp_path / "auto_previews" / "page_017_overlay.png").is_file()
 
 
 def test_analysis_manual_rotation_changes_only_analysis_copy_and_maps_candidates_back(tmp_path):
