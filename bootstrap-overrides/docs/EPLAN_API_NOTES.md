@@ -1,0 +1,35 @@
+# EPLAN 2022 API 2.9 implementation notes
+
+This package uses the official EPLAN Platform API 2.9 patterns:
+
+- `ProjectManager.Paths.Templates` to enumerate configured template files.
+- `ProjectManager.CreateProject(projectLinkFilePath, projectTemplateFilePath)` to create a new project from a template.
+- `Page.Create(Project, DocumentType, PagePropertyList)` to create Circuit pages.
+- `SymbolLibrary`, `Symbol`, `SymbolVariant.Initialize`, and `Function.Create(Page, SymbolVariant)` to create symbol-backed Function/SymbolReference objects.
+- `Text.Create(Page, string, double)` and `Line.Create(Page, PointD, PointD)` for native text and graphical placements.
+- `CommandLineInterpreter.Execute("save")` to call EPLAN's command interface for saving.
+- `DynamicConnectionLine.Create(Page)` and `DynamicConnectionLine.SetGraphics(PointD, PointD)` to create EPLAN dynamic connection geometry, followed by `Generate.Connections(Project)` to regenerate native electrical connections.
+- `Function.GraphicalConnectionPoints` / `PinBase.Location` to resolve the actual graphical pin locations of the installed symbol variant.
+- `Connection.StartSymbolConnPoint` / `EndSymbolConnPoint` and their `Index` values to verify that the generated connection ends at the exact requested graphical pins.
+- `Edit.Rotate(Placement[], PointD, double)` for supported quarter-turn rotation of logical symbol placements.
+
+References:
+- Create/open projects: https://www.eplan.help/en-us/infoportal/content/api/2022/CreateOpenProject.html
+- `ProjectManager.CreateProject`: https://eplan.help/en-us/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.ProjectManager~CreateProject.html
+- `ProjectManager.Paths`: https://eplan.help/en-us/infoportal/content/api/2.9/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.ProjectManager~Paths.html
+- `Page.Create`: https://eplan.help/en-us/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.Page~Create.html
+- `Function.Create(Page, SymbolVariant)`: https://www.eplan.help/en-US/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.Function~Create%28Page%2CSymbolVariant%29.html
+- `CommandLineInterpreter.Execute(string)`: https://eplan.help/en-us/Infoportal/Content/api/2.9/Eplan.EplApi.AFu~Eplan.EplApi.ApplicationFramework.CommandLineInterpreter~Execute%28String%29.html
+- `DynamicConnectionLine`: https://www.eplan.help/en-us/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.DynamicConnectionLine.html
+- `DynamicConnectionLine.Create(Page)`: https://www.eplan.help/en-us/Infoportal/Content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.DynamicConnectionLine~Create%28Page%29.html
+- `DynamicConnectionLine.SetGraphics`: https://www.eplan.help/en-US/infoportal/content/api/2.9/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.DynamicConnectionLine~SetGraphics.html
+- `Generate.Connections(Project)`: https://www.eplan.help/en-US/infoportal/content/api/2022/Eplan.EplApi.HEServicesu~Eplan.EplApi.HEServices.Generate~Connections.html
+- `SymbolVariant.ConnectionPoints`: https://www.eplan.help/en-US/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.MasterData.SymbolVariant~ConnectionPoints.html
+- `PinBase.Location`: https://www.eplan.help/en-US/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.PinBase_members.html
+- `Edit.Rotate`: https://www.eplan.help/en-us/Infoportal/Content/api/2.9/Eplan.EplApi.HEServicesu~Eplan.EplApi.HEServices.Edit~Rotate.html
+
+Native connection writing is now implemented in the Add-in source as a separate model pass. Each route is materialized as EPLAN `DynamicConnectionLine` segments, then the Add-in calls `Generate.Connections(Project)`. It verifies both Function endpoints and the requested graphical connection-point indexes before saving. API-side and Add-in-side validators require explicit symbol IDs, zero-based pin indexes, `verified=true`, confidence >= 0.90, and safe waypoints. `graphicsLines` remain decorative and are never converted into electrical connections.
+
+This is not yet a claim of runtime success on the target machine: the Add-in must still be compiled against the installed EPLAN 2022 DLLs and exercised in an actual EPLAN project. The documented classes and method signatures are from EPLAN's 2022 API reference.
+
+The API Add-in has not been compiled against the user's EPLAN installation in this Linux build environment. The one-button Windows launcher compiles it against the local EPLAN 2022 DLLs and verifies the capabilities action before the local API is started.
