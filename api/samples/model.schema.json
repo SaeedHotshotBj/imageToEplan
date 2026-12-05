@@ -37,6 +37,13 @@
           "documentType": { "const": "Circuit" },
           "description": { "type": "string", "maxLength": 1024 },
           "sourceFile": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "sourceImageOnly": {
+            "type": "boolean",
+            "const": true,
+            "description": "This page contains the original scan as a raster reference image, not a vectorized electrical schematic."
+          },
+          "sourceWidthPx": { "type": "integer", "minimum": 1, "maximum": 50000 },
+          "sourceHeightPx": { "type": "integer", "minimum": 1, "maximum": 50000 },
           "symbols": {
             "type": "array",
             "maxItems": 5000,
