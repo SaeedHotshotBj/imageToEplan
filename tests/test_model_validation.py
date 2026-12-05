@@ -150,7 +150,7 @@ def test_reference_model_endpoint_creates_source_image_pages_and_restores_latest
     assert model["pages"][1]["sourceHeightPx"] == 1280
     assert all(page["symbols"] == [] and page["texts"] == [] and page["graphicsLines"] == [] for page in model["pages"])
 
-    latest = client.get("/v1/jobs/latest", headers=headers)
+    latest = client.get("/v1/latest-job", headers=headers)
     assert latest.status_code == 200
     assert latest.json()["jobId"] == job_id
 
