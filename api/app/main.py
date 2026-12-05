@@ -398,6 +398,15 @@ def capabilities() -> dict[str, Any]:
     return result
 
 
+@app.get("/v1/eplan/symbol-pins", dependencies=[Depends(require_auth)])
+def eplan_symbol_pins() -> dict[str, Any]:
+    """Read the EPLAN-installed IEC_symbol/M3 pin geometry without modifying a project."""
+    result = bridge_request("GET", "/image-project/symbol-pins", timeout=60)
+    if result.get("ok") is not True:
+        raise HTTPException(status_code=502, detail=result)
+    return result
+
+
 @app.post("/v1/jobs", dependencies=[Depends(require_auth)])
 async def create_job(
     request: FastAPIRequest,
