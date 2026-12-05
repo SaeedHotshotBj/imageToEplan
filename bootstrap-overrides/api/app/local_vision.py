@@ -36,6 +36,148 @@ def _normal_angle(dx: float, dy: float) -> float:
     return angle
 
 
+def _detect_page_orientation(gray: np.ndarray) -> dict[str, Any]:
+    """Estimate a right-angle correction from the location of the drawing title/grid band.
+
+    This is deliberately conservative. It reports uncertainty when two edges have
+    similar grid density; it never relies on OCR and never changes the source image.
+    """
+    if gray is None or gray.ndim != 2 or gray.size == 0:
+        return {
+            "status": "uncertain", "recommendedRotationDeg": 0,
+            "bestEdge": None, "scoreByEdge": {},
+            "dominanceRatio": 0.0, "overallGridDensity": 0.0,
+            "message": "Orientation could not be estimated from an empty image.",
+        }
+
+    height, width = gray.shape
+    scale = min(1.0, 1000.0 / float(max(height, width)))
+    if scale < 1.0:
+        work = cv2.resize(
+            gray,
+            (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+    else:
+        work = gray.copy()
+
+    work = cv2.GaussianBlur(work, (3, 3), 0)
+    _threshold_value, binary = cv2.threshold(
+        work, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU
+    )
+    work_height, work_width = binary.shape
+    horizontal_kernel = max(16, work_width // 20)
+    vertical_kernel = max(16, work_height // 20)
+    horizontal = cv2.morphologyEx(
+        binary,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (horizontal_kernel, 1)),
+    )
+    vertical = cv2.morphologyEx(
+        binary,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (1, vertical_kernel)),
+    )
+    grid = cv2.bitwise_or(horizontal, vertical)
+
+    band = max(10, int(round(min(work_height, work_width) * 0.22)))
+    score_by_edge = {
+        "top": float(np.count_nonzero(grid[:band, :]) / float(band * work_width)),
+        "bottom": float(np.count_nonzero(grid[work_height - band:, :]) / float(band * work_width)),
+        "left": float(np.count_nonzero(grid[:, :band]) / float(work_height * band)),
+        "right": float(np.count_nonzero(grid[:, work_width - band:]) / float(work_height * band)),
+    }
+    ranked = sorted(score_by_edge.items(), key=lambda item: item[1], reverse=True)
+    best_edge, best_score = ranked[0]
+    second_edge, second_score = ranked[1]
+    dominance = best_score / max(second_score, 1e-6)
+    overall_density = float(np.count_nonzero(grid) / float(work_height * work_width))
+
+    # A title block/grid band is normally much denser than the adjacent page edge.
+    # This ratio protects portrait parameter tables such as page 2, where left and
+    # bottom edge scores are close and a forced rotation would be unsafe.
+    confident = best_score >= 0.08 and dominance >= 1.25 and (best_score - second_score) >= 0.035
+    rotation_by_edge = {"bottom": 0, "top": 180, "left": 90, "right": -90}
+    recommended = rotation_by_edge[best_edge] if confident else 0
+    return {
+        "status": "confident" if confident else "uncertain",
+        "recommendedRotationDeg": recommended,
+        "bestEdge": best_edge,
+        "scoreByEdge": {key: round(value, 4) for key, value in score_by_edge.items()},
+        "bestScore": round(best_score, 4),
+        "secondBestEdge": second_edge,
+        "secondBestScore": round(second_score, 4),
+        "dominanceRatio": round(dominance, 3),
+        "overallGridDensity": round(overall_density, 4),
+        "message": (
+            "A single page-grid/title-block edge dominates; the suggested right-angle correction is applied to the analysis copy only."
+            if confident else
+            "No page edge dominates with sufficient margin. The source orientation is preserved and manual review is required."
+        ),
+    }
+
+
+def _map_point_to_source(
+    x: float,
+    y: float,
+    rotation_deg: int,
+    source_width: int,
+    source_height: int,
+    scale: float,
+) -> tuple[float, float]:
+    """Map a point from the resized, rotated analysis image back to source pixels."""
+    rx = float(x) / scale
+    ry = float(y) / scale
+    if rotation_deg == 180:
+        return source_width - 1.0 - rx, source_height - 1.0 - ry
+    if rotation_deg == 90:
+        return source_width - 1.0 - ry, rx
+    if rotation_deg == -90:
+        return ry, source_height - 1.0 - rx
+    return rx, ry
+
+
+def _map_box_to_source(
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    rotation_deg: int,
+    source_width: int,
+    source_height: int,
+    scale: float,
+) -> tuple[float, float, float, float]:
+    points = [
+        _map_point_to_source(x, y, rotation_deg, source_width, source_height, scale),
+        _map_point_to_source(x + width, y, rotation_deg, source_width, source_height, scale),
+        _map_point_to_source(x, y + height, rotation_deg, source_width, source_height, scale),
+        _map_point_to_source(x + width, y + height, rotation_deg, source_width, source_height, scale),
+    ]
+    xs = [point[0] for point in points]
+    ys = [point[1] for point in points]
+    left, top = min(xs), min(ys)
+    right, bottom = max(xs), max(ys)
+    return left, top, max(0.0, right - left), max(0.0, bottom - top)
+
+
+def _map_text_items_to_source(
+    text_report: dict[str, Any],
+    rotation_deg: int,
+    source_width: int,
+    source_height: int,
+) -> None:
+    for item in text_report.get("items", []):
+        x, y, width, height = _map_box_to_source(
+            item.get("xPx", 0.0), item.get("yPx", 0.0),
+            item.get("widthPx", 0.0), item.get("heightPx", 0.0),
+            rotation_deg, source_width, source_height, 1.0,
+        )
+        item["xPx"] = round(x, 2)
+        item["yPx"] = round(y, 2)
+        item["widthPx"] = round(width, 2)
+        item["heightPx"] = round(height, 2)
+
+
 def _resolve_tesseract() -> str | None:
     configured = os.environ.get("TESSERACT_CMD", "").strip()
     candidates = [configured] if configured else []
@@ -127,6 +269,7 @@ def analyze_image_file(
     max_dimension: int = 2400,
     run_ocr: bool = True,
     ocr_language: str = "eng",
+    orientation_override_deg: int | None = None,
 ) -> dict[str, Any]:
     """Analyze one raster page locally and write clean/overlay preview PNGs."""
     source_path = Path(image_path)
@@ -140,18 +283,49 @@ def analyze_image_file(
 
     raw_bytes = source_path.read_bytes()
     source_hash = hashlib.sha256(raw_bytes).hexdigest()
+    if orientation_override_deg not in (None, -90, 0, 90, 180):
+        raise ValueError("orientation_override_deg must be one of -90, 0, 90, 180, or None.")
+
     with Image.open(source_path) as opened:
-        oriented = ImageOps.exif_transpose(opened).convert("RGB")
-        original_width, original_height = oriented.size
+        source_image = ImageOps.exif_transpose(opened).convert("RGB")
+        original_width, original_height = source_image.size
         if original_width <= 0 or original_height <= 0:
             raise ValueError("Image dimensions are invalid")
-        scale = min(1.0, float(max_dimension) / float(max(original_width, original_height)))
-        processed_width = max(1, int(round(original_width * scale)))
-        processed_height = max(1, int(round(original_height * scale)))
-        if (processed_width, processed_height) != (original_width, original_height):
-            oriented = oriented.resize((processed_width, processed_height), Image.Resampling.LANCZOS)
-        rgb = np.asarray(oriented, dtype=np.uint8)
+        source_gray = cv2.cvtColor(np.asarray(source_image, dtype=np.uint8), cv2.COLOR_RGB2GRAY)
+        orientation_report = _detect_page_orientation(source_gray)
 
+        if orientation_override_deg is not None:
+            analysis_rotation = int(orientation_override_deg)
+            orientation_report["status"] = "manual_override"
+            orientation_report["recommendedRotationDeg"] = analysis_rotation
+            orientation_report["message"] = "A page-specific manual right-angle rotation override was supplied. The source image remains unchanged."
+        elif orientation_report["status"] == "confident":
+            analysis_rotation = int(orientation_report["recommendedRotationDeg"])
+        else:
+            analysis_rotation = 0
+
+        analysis_image = source_image.rotate(
+            analysis_rotation,
+            resample=Image.Resampling.BICUBIC,
+            expand=True,
+            fillcolor="white",
+        ) if analysis_rotation else source_image.copy()
+
+        scale = min(1.0, float(max_dimension) / float(max(analysis_image.size)))
+        processed_width = max(1, int(round(analysis_image.width * scale)))
+        processed_height = max(1, int(round(analysis_image.height * scale)))
+        if (processed_width, processed_height) != analysis_image.size:
+            analysis_image = analysis_image.resize(
+                (processed_width, processed_height), Image.Resampling.LANCZOS
+            )
+        rgb = np.asarray(analysis_image, dtype=np.uint8)
+
+    orientation_report["appliedRotationDeg"] = analysis_rotation
+    orientation_report["appliedToAnalysis"] = analysis_rotation != 0
+    orientation_report["sourceImageChanged"] = False
+    orientation_report["coordinateFrame"] = "original-image-pixels"
+    orientation_report["sourceWidthPx"] = original_width
+    orientation_report["sourceHeightPx"] = original_height
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
@@ -329,6 +503,70 @@ def analyze_image_file(
         deskew_angle = 0.0
 
     text_report = _detect_text(gray, scale, run_ocr, ocr_language)
+    _map_text_items_to_source(text_report, analysis_rotation, original_width, original_height)
+
+    # Convert all geometric evidence back to coordinates in the original, EXIF-corrected source.
+    mapped_line_items: list[dict[str, Any]] = []
+    for item in line_items:
+        x1, y1 = _map_point_to_source(
+            item["x1Px"] * scale, item["y1Px"] * scale,
+            analysis_rotation, original_width, original_height, scale,
+        )
+        x2, y2 = _map_point_to_source(
+            item["x2Px"] * scale, item["y2Px"] * scale,
+            analysis_rotation, original_width, original_height, scale,
+        )
+        mapped_line_items.append({
+            **item,
+            "x1Px": round(x1, 2), "y1Px": round(y1, 2),
+            "x2Px": round(x2, 2), "y2Px": round(y2, 2),
+            "angleDeg": round(_normal_angle(x2 - x1, y2 - y1), 2),
+            "coordinateFrame": "original-image-pixels",
+        })
+
+    mapped_junction_items: list[dict[str, Any]] = []
+    for item in junction_items:
+        x, y = _map_point_to_source(
+            item["xPx"] * scale, item["yPx"] * scale,
+            analysis_rotation, original_width, original_height, scale,
+        )
+        mapped_junction_items.append({
+            **item, "xPx": round(x, 2), "yPx": round(y, 2),
+            "coordinateFrame": "original-image-pixels",
+        })
+
+    mapped_region_items: list[dict[str, Any]] = []
+    for item in region_items:
+        x, y, width, height = _map_box_to_source(
+            item["xPx"] * scale, item["yPx"] * scale,
+            item["widthPx"] * scale, item["heightPx"] * scale,
+            analysis_rotation, original_width, original_height, scale,
+        )
+        mapped_region_items.append({
+            **item,
+            "xPx": round(x, 2), "yPx": round(y, 2),
+            "widthPx": round(width, 2), "heightPx": round(height, 2),
+            "coordinateFrame": "original-image-pixels",
+        })
+
+    mapped_circle_items: list[dict[str, Any]] = []
+    for item in circle_items:
+        center_x, center_y = _map_point_to_source(
+            item["centerXPx"] * scale, item["centerYPx"] * scale,
+            analysis_rotation, original_width, original_height, scale,
+        )
+        radius = float(item["radiusPx"])
+        mapped_circle_items.append({
+            **item,
+            "centerXPx": round(center_x, 2), "centerYPx": round(center_y, 2),
+            "xPx": round(center_x - radius, 2), "yPx": round(center_y - radius, 2),
+            "coordinateFrame": "original-image-pixels",
+        })
+
+    roi_x, roi_y, roi_width, roi_height = _map_box_to_source(
+        roi_left, roi_top, roi_right - roi_left, roi_bottom - roi_top,
+        analysis_rotation, original_width, original_height, scale,
+    )
 
     preview_dir.mkdir(parents=True, exist_ok=True)
     page_name = f"page_{page_number:03d}"
@@ -373,12 +611,14 @@ def analyze_image_file(
             "processedWidthPx": processed_width,
             "processedHeightPx": processed_height,
             "scale": round(scale, 6),
+            "analysisRotationDeg": analysis_rotation,
         },
         "preprocessing": {
             "exifOrientationApplied": True,
             "grayscale": True,
             "contrastEnhancement": "CLAHE",
             "adaptiveThreshold": True,
+            "orientationDetection": orientation_report,
             "deskew": {
                 "recommendedRotationDeg": round(-deskew_angle, 3),
                 "confidence": deskew_confidence,
@@ -386,21 +626,21 @@ def analyze_image_file(
                 "applied": False,
             },
             "geometryAnalysisRegionPx": {
-                "left": round(roi_left / scale, 2),
-                "top": round(roi_top / scale, 2),
-                "right": round(roi_right / scale, 2),
-                "bottom": round(roi_bottom / scale, 2),
+                "left": round(roi_x, 2),
+                "top": round(roi_y, 2),
+                "right": round(roi_x + roi_width, 2),
+                "bottom": round(roi_y + roi_height, 2),
                 "coordinateFrame": "original-image-pixels",
-                "note": "Page frame and bottom title-block band are excluded from geometric candidates only; source image and full-page OCR remain unchanged.",
+                "note": "The page-frame and title-block exclusion is applied to the analysis-oriented copy; these bounds are mapped back to original-image pixel coordinates.",
             },
         },
-        "lineSegments": line_items,
-        "junctionCandidates": junction_items,
-        "regionCandidates": region_items,
+        "lineSegments": mapped_line_items,
+        "junctionCandidates": mapped_junction_items,
+        "regionCandidates": mapped_region_items,
         "shapeAnalysis": {
             "status": "geometric_candidates",
-            "circleCandidateCount": len(circle_items),
-            "circleCandidates": circle_items,
+            "circleCandidateCount": len(mapped_circle_items),
+            "circleCandidates": mapped_circle_items,
             "message": "Circular geometry is reported without semantic symbol recognition; candidates are never treated as verified IEC symbols.",
         },
         "textAnalysis": text_report,
