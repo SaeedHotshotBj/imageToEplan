@@ -286,7 +286,7 @@
                       "type": "integer",
                       "minimum": 0,
                       "maximum": 1024,
-                      "description": "Zero-based index into the installed EPLAN symbol variant graphical connection points."
+                      "description": "Zero-based index into the created EPLAN Function.Pins array (logical function connection points). The selected logical Pin must map to a graphical symbol point through Pin.SymbolConnectionPoint."
                     }
                   },
                   "additionalProperties": false
@@ -307,7 +307,7 @@
                       "type": "integer",
                       "minimum": 0,
                       "maximum": 1024,
-                      "description": "Zero-based index into the installed EPLAN symbol variant graphical connection points."
+                      "description": "Zero-based index into the created EPLAN Function.Pins array (logical function connection points). The selected logical Pin must map to a graphical symbol point through Pin.SymbolConnectionPoint."
                     }
                   },
                   "additionalProperties": false
