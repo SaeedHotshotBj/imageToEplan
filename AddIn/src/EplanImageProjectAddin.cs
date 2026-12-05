@@ -88,7 +88,7 @@ internal static class ImageProjectWorkflow
                 { "supportedNativeObjects", new string[] { "SymbolReference/Function", "Text", "GraphicLine", "DynamicConnectionLine", "SourcePageImage" } },
                 { "electricalConnections", true },
                 { "connectionGeneration", "DynamicConnectionLine + Generate.Connections(Project)" },
-                { "connectionEndpointIndexing", "Zero-based index into Function.GraphicalConnectionPoints for the created symbol reference." },
+                { "connectionEndpointIndexing", "Zero-based index into Function.Pins (logical function connection points); each logical pin must map to a graphical symbol connection point through Pin.SymbolConnectionPoint." },
                 { "notes", new string[] { "Only verified model objects are written.", "SourcePageImage mode places the original scan image on an EPLAN page as a raster reference.", "A raster reference page is not a vectorized schematic.", "GraphicLine remains decorative; native wires use DynamicConnectionLine and are regenerated through Generate.Connections(Project).", "Every native wire must identify two verified symbol IDs and zero-based pin indexes; waypoint geometry is not substituted for endpoint pins." } }
             };
             WriteJson(outFile, result);
@@ -174,7 +174,7 @@ internal static class ImageProjectWorkflow
             };
             if (!foundPins) result["error"] = "IEC_symbol/M3 variant 0 returned no logical Function.Pins.";
             WriteJson(outFile, result);
-            return foundPoints;
+            return foundPins;
         }
         catch (Exception ex)
         {
