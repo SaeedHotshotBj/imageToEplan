@@ -36,7 +36,7 @@
     </div>
     <div id="templateInfo" class="muted">EPLAN و Bridge باید روی همین کامپیوتر فعال باشند. توکن فقط در حافظهٔ همین صفحه نگهداری می‌شود.</div>
     <div class="actions"><button id="readSymbolPins" class="btn ghost" disabled>خواندن نقاط اتصال سمبل IEC_symbol / M3 از EPLAN</button></div>
-    <p class="muted">این گزارش فقط‌خواندنی است. هم پایه‌های منطقی Function.Pins و نام/Designation آن‌ها را می‌خواند، هم نگاشت هر پایه به نقطهٔ گرافیکی SymbolConnPoint را نشان می‌دهد. pinIndex در مدل، index صفرمبنای Function.Pins است؛ نه شمارهٔ چاپ‌شدهٔ ترمینال و نه index گرافیکی.</p>
+    <p class="muted">این گزارش فقط‌خواندنی است. هم پایه‌های منطقی Function.Pins و Name/Designation آن‌ها را می‌خواند، هم نگاشت هر پایه به نقطهٔ گرافیکی SymbolConnPoint را نشان می‌دهد. pinDesignations در مدل به property بومی FUNC_CONNECTIONDESIGNATION نوشته می‌شود؛ pinIndex در آن index صفرمبنای Function.Pins است.</p>
   </section>
 
   <div class="grid">
@@ -305,7 +305,7 @@
       const success = result.ok === true && result.stage === 'build_complete'
         && typeof result.projectLinkPath === 'string' && result.projectLinkPath.toLowerCase().endsWith('.elk')
         && typeof result.projectDatabasePath === 'string' && result.projectDatabasePath.toLowerCase().endsWith('.edb');
-      if (success) $('jobInfo').textContent = 'پروژهٔ برداری ساخته شد؛ سمبل‌های native: ' + (result.nativeSymbolsCreated || 0) + ' · متن‌ها: ' + (result.textObjectsCreated || 0) + ' · اتصال‌های native تأییدشده: ' + (result.electricalConnectionsCreated || 0) + ' · فایل: ' + result.projectLinkPath;
+      if (success) $('jobInfo').textContent = 'پروژهٔ برداری ساخته شد؛ سمبل‌های native: ' + (result.nativeSymbolsCreated || 0) + ' · متن‌ها: ' + (result.textObjectsCreated || 0) + ' · designation پایه‌ها: ' + (result.nativePinDesignationsCreated || 0) + ' · اتصال‌های native تأییدشده: ' + (result.electricalConnectionsCreated || 0) + ' · فایل: ' + result.projectLinkPath;
       else $('jobInfo').textContent = 'ساخت پروژه تأیید نشد. نتیجه را بررسی کن؛ این Job را دوباره اجرا نکن.';
       show(result);
     } finally { $('buildProject').disabled = true; }
@@ -335,8 +335,8 @@ ${pinCatalogText}
 قواعد اجباری:
 1) هر صفحه را مستقل تحلیل کن. جهت تصویر، مبدأ صفحه، مقیاس و کادر را از خود صفحه تعیین کن؛ چرخش 90/180/270 درجه را فقط با شواهد تصویری و علامت کادر تشخیص بده. موارد مبهم را حدس نزن.
 2) برای هر سمبل، library، symbol و variant واقعی EPLAN را انتخاب کن. وجود سمبل و Variant را در EPLAN 2022 تطبیق بده. هر سمبل باید id یکتای صفحه‌ای، deviceTag، مختصات xMm/yMm و rotationDeg (فقط 0/90/180/270) داشته باشد.
-3) متن، تگ، شمارهٔ ترمینال، designation پایه و شماره سیم را دقیق رونویسی کن. اگر قابل خواندن نیست، آن را به‌عنوان مورد بررسی با verified=false گزارش بده؛ آن را به متن نهاییِ تأییدشده تبدیل نکن.
-4) pinIndex در JSON باید اندیس صفرمبنای Function.Pins (پایه منطقی Function) باشد، نه اندیس GraphicalConnectionPoints و نه شمارهٔ چاپ‌شدهٔ ترمینال. گزارش Pin Catalog هر پایهٔ منطقی را همراه Name، Designation، SymbolConnPoint index و موقعیت گرافیکی نشان می‌دهد. فقط پایه‌ای قابل اتصال است که به SymbolConnPoint واقعی نگاشت شده باشد.
+3) متن، تگ، شمارهٔ ترمینال، designation پایه و شماره سیم را دقیق رونویسی کن. designation هر پایه را علاوه بر متن صفحه، در آرایه pinDesignations همان Symbol ثبت کن تا به property بومی FUNC_CONNECTIONDESIGNATION همان Function در EPLAN 2022 نوشته شود. ساختار نمونه: {\"pinIndex\":0,\"designation\":\"U\",\"confidence\":0.97,\"verified\":true}. pinIndex در این آرایه هم اندیس صفرمبنای Function.Pins است. فقط designation خوانا و تطبیق‌داده‌شده را verified=true کن؛ موارد ناخوانا را با verified=false و reviewNote گزارش بده و وارد خروجی Buildپذیر نکن.
+4) pinIndex در JSON باید اندیس صفرمبنای Function.Pins (پایه منطقی Function) باشد، نه اندیس GraphicalConnectionPoints و نه شمارهٔ چاپ‌شدهٔ ترمینال. گزارش Pin Catalog هر پایهٔ منطقی را همراه Name، Designation، SymbolConnPoint index و موقعیت گرافیکی نشان می‌دهد. آرایه pinDesignations برای ثبت designation منطقیِ پایه در EPLAN است؛ connections برای سیم‌کشی native بین پایه‌هاست. فقط پایه‌ای قابل اتصال است که به SymbolConnPoint واقعی نگاشت شده باشد.
 5) اتصالات الکتریکی را فقط در صورتی بساز که هر دو سمبل، پایهٔ مبدأ و مقصد و مسیر سیم از روی نقشه بدون ابهام قابل ردیابی باشند. ساختار اتصال:
    {"id":"wire-001","from":{"symbolId":"symbol-a","pinIndex":0},"to":{"symbolId":"symbol-b","pinIndex":1},"waypoints":[{"xMm":100.0,"yMm":80.0}],"confidence":0.97,"verified":true}
    waypoints نقاط میانی مسیر بر حسب mm نسبت به مبدأ صفحه هستند؛ نقطهٔ شروع و پایان را Writer از Pin.SymbolConnPoint واقعی در EPLAN می‌گیرد. راه‌های شاخه‌دار را به اتصال‌های جداگانه با endpointهای واضح تقسیم کن.
