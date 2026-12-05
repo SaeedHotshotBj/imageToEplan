@@ -9,6 +9,8 @@ import shutil
 import uuid
 import zipfile
 import threading
+
+import cv2
 from urllib.parse import urlsplit
 from datetime import datetime, timezone
 from pathlib import Path
@@ -773,7 +775,7 @@ def get_job_analysis(job_id: str) -> dict[str, Any]:
 def get_job_analysis_preview(job_id: str, filename: str):
     from fastapi.responses import FileResponse
 
-    if not re.fullmatch(r"page_[0-9]{3,4}_(?:clean|overlay)\\.png", filename):
+    if not re.fullmatch(r"page_[0-9]{3,4}_(?:clean|overlay)\.png", filename):
         raise HTTPException(status_code=400, detail="Invalid analysis preview filename.")
     folder = job_dir(job_id)
     preview_root = (folder / "analysis" / "previews").resolve()
