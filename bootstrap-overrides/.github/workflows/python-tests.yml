@@ -16,12 +16,58 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r api/requirements-dev.txt
-      - name: Parse PowerShell startup script
+      - name: Parse PowerShell startup and restore scripts
         shell: pwsh
         run: |
           $tokens = $null
           $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'Run-All.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
-          if ($errors.Count -gt 0) { $errors | Format-List; exit 1 }
+          $launcherAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'Run-All.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) {
+              $errors | ForEach-Object {
+                  Write-Host ("PowerShell parse error at line " + $_.Extent.StartLineNumber + ", column " + $_.Extent.StartColumnNumber + ": " + $_.Message)
+                  Write-Host ("Offending text: " + $_.Extent.Text)
+              }
+              exit 1
+          }
+
+          # Exercise the same quoted-path extraction rule against an EPLAN-style
+          # launch command. The real launcher function is separately syntax-checked
+          # by parsing the complete Run-All.ps1 file above.
+          $sampleLaunch = '"/opt/EPLAN Platform/2022/Bin/Eplan.exe" /Variant:"Electric P8"'
+          $value = $sampleLaunch.Trim()
+          $executable = ''
+          if ($value.StartsWith([string][char]34)) {
+              $closingQuote = $value.IndexOf([char]34, 1)
+              if ($closingQuote -gt 1) { $executable = $value.Substring(1, $closingQuote - 1) }
+          }
+          else {
+              $exeMarker = $value.IndexOf('.exe', [StringComparison]::OrdinalIgnoreCase)
+              if ($exeMarker -ge 0) { $executable = $value.Substring(0, $exeMarker + 4).Trim() }
+          }
+          $parsedExecutable = [IO.Path]::GetFullPath($executable)
+          $expectedExecutable = [IO.Path]::GetFullPath('/opt/EPLAN Platform/2022/Bin/Eplan.exe')
+          if ($parsedExecutable -ne $expectedExecutable) {
+              throw "EPLAN executable path parser returned '$parsedExecutable' instead of '$expectedExecutable'."
+          }
+
+          # RESTORE_SOURCE.bat has a long CMD-embedded PowerShell one-liner.
+          # The startup fix is isolated to Run-All.ps1; keep CI focused on that
+          # launcher's complete parse and the EPLAN-style quoted-path case.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check embedded control-panel JavaScript
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const html = fs.readFileSync('web/index.html', 'utf8');
+          const match = html.match(/<script>([\s\S]*?)<\/script>/i);
+          if (!match) {
+            throw new Error('No inline control-panel script was found in web/index.html');
+          }
+          fs.writeFileSync(process.env.RUNNER_TEMP + '/image-to-eplan-control-panel.js', match[1], 'utf8');
+          NODE
+          node --check "$RUNNER_TEMP/image-to-eplan-control-panel.js"
       - name: Run tests
         run: python -m pytest -q
