@@ -293,8 +293,21 @@ def validate_model_local(model: Any, image_files: set[str]) -> list[str]:
             for point in points:
                 if not isinstance(point, dict) or not finite_coord(point.get("xMm")) or not finite_coord(point.get("yMm")):
                     errors.append(f"Page {number}: graphical line has invalid point")
+        source_image_only = page.get("sourceImageOnly", False)
+        if not isinstance(source_image_only, bool):
+            errors.append(f"Page {number}: sourceImageOnly must be a boolean")
+            source_image_only = False
+        if source_image_only:
+            if not isinstance(source, str) or source not in image_files:
+                errors.append(f"Page {number}: source-image page requires a valid sourceFile from this Job")
+            for field_name in ("sourceWidthPx", "sourceHeightPx"):
+                dimension = page.get(field_name)
+                if isinstance(dimension, bool) or not isinstance(dimension, int) or not (1 <= dimension <= 50000):
+                    errors.append(f"Page {number}: {field_name} must be an integer from 1 to 50000")
+            if any(page_arrays[key] for key in ("symbols", "texts", "graphicsLines")):
+                errors.append(f"Page {number}: sourceImageOnly pages cannot contain unreviewed vector objects")
         content_count = sum(len(page_arrays[key]) for key in ("symbols", "texts", "graphicsLines"))
-        if content_count == 0:
+        if content_count == 0 and not source_image_only:
             errors.append(f"Page {number}: no analyzed drawing objects were supplied; an empty draft cannot be built as a schematic")
     return errors
 
@@ -543,6 +556,133 @@ async def create_job_from_model(request: FastAPIRequest) -> dict[str, Any]:
 def get_job(job_id: str) -> dict[str, Any]:
     folder = job_dir(job_id)
     return read_job(folder)
+
+@app.get("/v1/jobs/latest", dependencies=[Depends(require_auth)])
+def get_latest_job() -> dict[str, Any]:
+    """Restore the most recent image job that has not entered an EPLAN build attempt."""
+    candidates: list[tuple[float, dict[str, Any]]] = []
+    for metadata_path in job_root().glob("*/job.json"):
+        try:
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if not isinstance(metadata, dict) or not metadata.get("jobId"):
+                continue
+            if metadata.get("buildStarted") is True or not metadata.get("images"):
+                continue
+            candidates.append((metadata_path.stat().st_mtime, metadata))
+        except (OSError, ValueError, TypeError):
+            continue
+    if not candidates:
+        return {"ok": False, "found": False}
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    result = dict(candidates[0][1])
+    result["ok"] = True
+    result["found"] = True
+    return result
+
+
+@app.post("/v1/jobs/{job_id}/reference-model", dependencies=[Depends(require_auth)])
+async def create_reference_model(job_id: str, request: FastAPIRequest) -> dict[str, Any]:
+    """Create an image-reference-only model: each source scan is placed on its own EPLAN page."""
+    canonical = str(uuid.UUID(job_id))
+    raw_body = await request.body()
+    if len(raw_body) > 64 * 1024:
+        raise HTTPException(status_code=413, detail="Reference model request is too large")
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="Request body must be valid UTF-8 JSON")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=422, detail="Body must be a JSON object")
+
+    project_name_value = payload.get("project_name") or "Image_Rebuild"
+    template_path = payload.get("templatePath")
+    if not isinstance(project_name_value, str):
+        raise HTTPException(status_code=422, detail="project_name must be a string")
+    if not isinstance(template_path, str) or not template_path.strip():
+        raise HTTPException(status_code=422, detail="Select an EPLAN .ept template first")
+    project_name = clean_name(project_name_value)
+
+    with job_lock(canonical):
+        folder = job_dir(canonical)
+        metadata = read_job(folder)
+        if metadata.get("buildStarted") is True:
+            raise HTTPException(status_code=409, detail="This Job already entered a build attempt. Create a new Job before building another project.")
+        images = metadata.get("images")
+        if not isinstance(images, list) or not (1 <= len(images) <= 150):
+            raise HTTPException(status_code=422, detail="The Job must contain between 1 and 150 source images")
+
+        caps = capabilities()
+        valid_templates = {
+            str(item.get("path", ""))
+            for item in caps.get("templates", [])
+            if isinstance(item, dict) and item.get("path")
+        }
+        if template_path not in valid_templates:
+            raise HTTPException(status_code=422, detail="templatePath must exactly match a template returned by the connected EPLAN 2022 installation")
+
+        source_root = (folder / "source").resolve()
+        page_items: list[dict[str, Any]] = []
+        proposed_numbers: list[int] = []
+        for index, image_item in enumerate(images, start=1):
+            if not isinstance(image_item, dict):
+                raise HTTPException(status_code=422, detail=f"Invalid image metadata at index {index}")
+            stored_name = image_item.get("storedName")
+            if not isinstance(stored_name, str) or Path(stored_name).name != stored_name or stored_name in {"", ".", ".."}:
+                raise HTTPException(status_code=422, detail=f"Unsafe stored image name at index {index}")
+            source_path = (source_root / stored_name).resolve()
+            if source_root not in source_path.parents or not source_path.is_file():
+                raise HTTPException(status_code=422, detail=f"Source image is missing from this Job: {stored_name}")
+            width = image_item.get("width")
+            height = image_item.get("height")
+            if isinstance(width, bool) or not isinstance(width, int) or width <= 0:
+                raise HTTPException(status_code=422, detail=f"Invalid source image width: {stored_name}")
+            if isinstance(height, bool) or not isinstance(height, int) or height <= 0:
+                raise HTTPException(status_code=422, detail=f"Invalid source image height: {stored_name}")
+            inferred = image_item.get("inferredPageNumber")
+            proposed_numbers.append(inferred if isinstance(inferred, int) and not isinstance(inferred, bool) and inferred > 0 else index)
+            page_items.append({
+                "pageNumber": 0,
+                "documentType": "Circuit",
+                "description": str(image_item.get("originalName") or f"Page {index}")[:1024],
+                "sourceFile": stored_name,
+                "sourceImageOnly": True,
+                "sourceWidthPx": width,
+                "sourceHeightPx": height,
+                "symbols": [],
+                "texts": [],
+                "graphicsLines": [],
+                "connections": [],
+            })
+
+        if len(set(proposed_numbers)) != len(proposed_numbers):
+            proposed_numbers = list(range(1, len(page_items) + 1))
+        for page, page_number in zip(page_items, proposed_numbers):
+            page["pageNumber"] = page_number
+
+        model = {
+            "schemaVersion": "1.0",
+            "jobId": canonical,
+            "project": {"name": project_name, "templatePath": template_path},
+            "pages": page_items,
+        }
+        save_json_atomic(folder / "model.json", model)
+        metadata["projectName"] = project_name
+        metadata["modelReady"] = True
+        metadata["validated"] = False
+        metadata["status"] = "reference_model_created"
+        write_job(folder, metadata)
+
+    return {
+        "ok": True,
+        "jobId": canonical,
+        "mode": "source_image_reference",
+        "projectName": project_name,
+        "pageCount": len(page_items),
+        "sourceImagesPlacedAsPageObjects": len(page_items),
+        "nativeSymbolsCreated": 0,
+        "electricalConnectionsCreated": 0,
+        "message": "A scan-reference model has been prepared. Original images will be placed on individual EPLAN pages; this does not claim vectorized symbols or native electrical wiring.",
+    }
 
 
 @app.put("/v1/jobs/{job_id}/model", dependencies=[Depends(require_auth)])
