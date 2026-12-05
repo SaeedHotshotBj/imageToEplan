@@ -53,5 +53,21 @@ jobs:
           # RESTORE_SOURCE.bat has a long CMD-embedded PowerShell one-liner.
           # The startup fix is isolated to Run-All.ps1; keep CI focused on that
           # launcher's complete parse and the EPLAN-style quoted-path case.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check embedded control-panel JavaScript
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const html = fs.readFileSync('web/index.html', 'utf8');
+          const match = html.match(/<script>([\\s\\S]*?)<\\/script>/i);
+          if (!match) {
+            throw new Error('No inline control-panel script was found in web/index.html');
+          }
+          fs.writeFileSync(process.env.RUNNER_TEMP + '/image-to-eplan-control-panel.js', match[1], 'utf8');
+          NODE
+          node --check "$RUNNER_TEMP/image-to-eplan-control-panel.js"
       - name: Run tests
         run: python -m pytest -q
