@@ -43,7 +43,7 @@ FastAPI محدودیت‌های ساختار، شماره صفحات، منبع 
 
 Add-in پروژه جدیدی از .ept واقعی ایجاد می‌کند و صفحات Circuit، SymbolReference/Function، متن‌ها و Lineهای گرافیکی را می‌سازد. برای هر مورد connections نیز DynamicConnectionLineهای native می‌سازد و پس از آن Generate.Connections را اجرا می‌کند. نتیجه فقط زمانی موفق گزارش می‌شود که هر اتصال به همان دو Function و همان دو پایه درخواست‌شده متصل شده باشد. فایل لینک .elk و پوشه دیتابیس .edb در Documents\EPLAN_ImageToProject\Output قرار می‌گیرند.
 
-Function.Create(Page, SymbolVariant) در API نسخه 2.9 یک overload قدیمی/Deprecated است و مستندات EPLAN هشدار می‌دهند که FunctionDefinition ممکن است بعد از آن نامعتبر باشد. سورس اکنون پیش از استفاده از آن، تکمیل Master Data پروژه خروجی و FunctionDefinition موقت را بررسی می‌کند؛ با این حال این اصلاح هنوز نیازمند کامپایل و آزمایش runtime روی نصب واقعی EPLAN 2022 است.
+در Add-in از overload غیر Deprecated یعنی Function.Create(Project, SymbolVariant) استفاده می‌شود و سپس Function.Page برای قرار دادن Function روی صفحه تنظیم می‌شود. پیش از ساخت پایدار، Masterdata.CompleteProject فقط روی پروژهٔ خروجی جدید اجرا و FunctionDefinition با یک Function موقت بررسی می‌شود. با این حال این اصلاح هنوز نیازمند کامپایل و آزمایش runtime روی نصب واقعی EPLAN 2022 است.
 
 ## وضعیت آزمون
 
