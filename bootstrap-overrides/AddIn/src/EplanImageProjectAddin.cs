@@ -249,6 +249,8 @@ internal static class ImageProjectWorkflow
 
     public static bool BuildCurrentJob()
     {
+        List<SymbolLibraryLease> openedSymbolLibraries = new List<SymbolLibraryLease>();
+        Dictionary<string, SymbolLibraryLease> symbolLibraryCache = new Dictionary<string, SymbolLibraryLease>(StringComparer.OrdinalIgnoreCase);
         string jobDir = "";
         string outFile = "";
         Project createdProject = null;
@@ -364,7 +366,16 @@ internal static class ImageProjectWorkflow
                     string libraryName = GetString(Get(symbolSpec, "library"));
                     string symbolName = GetString(Get(symbolSpec, "symbol"));
                     int variantNo = GetInt(Get(symbolSpec, "variant"));
-                    SymbolLibrary library = new SymbolLibrary(createdProject, libraryName);
+                    SymbolLibraryLease libraryLease;
+                    if (!symbolLibraryCache.TryGetValue(libraryName, out libraryLease))
+                    {
+                        // A template project may not have this library stored in its project
+                        // master data. Fall back to the installed system master-data pool.
+                        libraryLease = OpenSymbolLibrary(createdProject, libraryName);
+                        symbolLibraryCache.Add(libraryName, libraryLease);
+                        openedSymbolLibraries.Add(libraryLease);
+                    }
+                    SymbolLibrary library = libraryLease.Library;
                     Symbol symbol = new Symbol(library, symbolName);
                     SymbolVariant variant = new SymbolVariant();
                     variant.Initialize(symbol, variantNo);
@@ -546,6 +557,82 @@ internal static class ImageProjectWorkflow
             WriteJsonSafe(outFile, fail);
             return false;
         }
+        finally
+        {
+            // System-masterdata libraries opened by Initialize(String) are explicitly
+            // closed after all Functions have been created and the project has been saved.
+            for (int i = openedSymbolLibraries.Count - 1; i >= 0; i--)
+            {
+                try { openedSymbolLibraries[i].Dispose(); }
+                catch { }
+            }
+        }
+    }
+
+    // Prefer a library embedded in the project. If a freshly-created project template
+    // does not contain it, open the same named library from EPLAN's system master-data pool.
+    // The returned lease owns the Close() responsibility only when Initialize(String) says so.
+    private sealed class SymbolLibraryLease
+    {
+        private bool closeOnDispose;
+        public SymbolLibrary Library { get; private set; }
+
+        public SymbolLibraryLease(SymbolLibrary library, bool closeLibraryOnDispose)
+        {
+            Library = library;
+            closeOnDispose = closeLibraryOnDispose;
+        }
+
+        public void Dispose()
+        {
+            SymbolLibrary library = Library;
+            Library = null;
+            if (library == null) return;
+            if (closeOnDispose)
+            {
+                try { library.Close(); }
+                catch { }
+            }
+            try { library.Dispose(); }
+            catch { }
+        }
+    }
+
+    private static SymbolLibraryLease OpenSymbolLibrary(Project project, string libraryName)
+    {
+        Exception projectLookupError = null;
+        if (project != null)
+        {
+            try
+            {
+                return new SymbolLibraryLease(new SymbolLibrary(project, libraryName), false);
+            }
+            catch (Exception ex)
+            {
+                projectLookupError = ex;
+            }
+        }
+
+        SymbolLibrary systemLibrary = new SymbolLibrary();
+        try
+        {
+            bool closeOnDispose = systemLibrary.Initialize(libraryName);
+            return new SymbolLibraryLease(systemLibrary, closeOnDispose);
+        }
+        catch (Exception systemLookupError)
+        {
+            try { systemLibrary.Dispose(); }
+            catch { }
+            string projectDetail = projectLookupError == null
+                ? "No project-library lookup was attempted."
+                : projectLookupError.Message;
+            throw new InvalidOperationException(
+                "Symbol library '" + libraryName + "' could not be opened from either the target project or EPLAN's system master-data pool. " +
+                "Project lookup: " + projectDetail + " System master-data lookup: " + systemLookupError.Message,
+                new AggregateException(
+                    projectLookupError ?? new InvalidOperationException("Project-library lookup was not attempted."),
+                    systemLookupError));
+        }
     }
 
     private static List<Dictionary<string, object>> GetInstalledFunctionPinCatalog(Project project, Dictionary<string, object> symbolSpec)
@@ -553,37 +640,45 @@ internal static class ImageProjectWorkflow
         string libraryName = GetString(Get(symbolSpec, "library"));
         string symbolName = GetString(Get(symbolSpec, "symbol"));
         int variantNumber = GetInt(Get(symbolSpec, "variant"));
-        SymbolLibrary library = new SymbolLibrary(project, libraryName);
-        Symbol symbol = new Symbol(library, symbolName);
-        SymbolVariant variant = new SymbolVariant();
-        variant.Initialize(symbol, variantNumber);
-
-        Function transientFunction = new Function();
-        transientFunction.CreateTransient(project, variant);
-        List<Dictionary<string, object>> result = new List<Dictionary<string, object>>();
+        SymbolLibraryLease libraryLease = OpenSymbolLibrary(project, libraryName);
         try
         {
-            Pin[] pins = transientFunction.Pins;
-            if (pins != null)
+            SymbolLibrary library = libraryLease.Library;
+            Symbol symbol = new Symbol(library, symbolName);
+            SymbolVariant variant = new SymbolVariant();
+            variant.Initialize(symbol, variantNumber);
+
+            Function transientFunction = new Function();
+            try
             {
-                foreach (Pin pin in pins)
+                transientFunction.CreateTransient(project, variant);
+                List<Dictionary<string, object>> result = new List<Dictionary<string, object>>();
+                Pin[] pins = transientFunction.Pins;
+                if (pins != null)
                 {
-                    PinBase mappedPoint = pin == null ? null : pin.SymbolConnPoint;
-                    result.Add(new Dictionary<string, object> {
-                        { "index", pin == null ? -1 : pin.Index },
-                        { "name", pin == null ? "" : SafeString(pin.Name) },
-                        { "designation", pin == null ? "" : SafeString(pin.Designation) },
-                        { "mappedToSymbolConnPoint", mappedPoint != null },
-                        { "symbolConnectionPointIndex", mappedPoint == null ? null : (object)mappedPoint.Index }
-                    });
+                    foreach (Pin pin in pins)
+                    {
+                        PinBase mappedPoint = pin == null ? null : pin.SymbolConnPoint;
+                        result.Add(new Dictionary<string, object> {
+                            { "index", pin == null ? -1 : pin.Index },
+                            { "name", pin == null ? "" : SafeString(pin.Name) },
+                            { "designation", pin == null ? "" : SafeString(pin.Designation) },
+                            { "mappedToSymbolConnPoint", mappedPoint != null },
+                            { "symbolConnectionPointIndex", mappedPoint == null ? null : (object)mappedPoint.Index }
+                        });
+                    }
                 }
+                return result;
+            }
+            finally
+            {
+                transientFunction.Dispose();
             }
         }
         finally
         {
-            transientFunction.Dispose();
+            libraryLease.Dispose();
         }
-        return result;
     }
 
     private static Pin GetFunctionPin(Function function, int pinIndex, string label, bool requireSymbolConnPoint = true)
