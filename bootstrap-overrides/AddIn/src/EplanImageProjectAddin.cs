@@ -264,6 +264,8 @@ internal static class ImageProjectWorkflow
         int nativeConnectionLineSegmentsCreated = 0;
         int requestedNativeConnections = 0;
         int nativeConnectionsVerified = 0;
+        bool projectMasterdataCompleted = false;
+        int functionDefinitionPreflightCount = 0;
         try
         {
             jobDir = GetCurrentJobDirectory();
@@ -290,6 +292,33 @@ internal static class ImageProjectWorkflow
 
             List<object> pages = AsList(Get(model, "pages"));
             pages.Sort(delegate(object a, object b) { return GetInt(Get(a, "pageNumber")).CompareTo(GetInt(Get(b, "pageNumber"))); });
+
+            int requestedSymbolCount = 0;
+            foreach (object pageItem in pages)
+                requestedSymbolCount += AsList(Get(pageItem, "symbols")).Count;
+            if (requestedSymbolCount > 0)
+            {
+                // A new .ept project can lack function-definition master data even when
+                // the matching .slk symbol library is imported separately. Complete only
+                // the newly-created output project before resolving/creating Functions.
+                Masterdata projectMasterdata = new Masterdata();
+                try
+                {
+                    projectMasterdata.CompleteProject(createdProject);
+                    projectMasterdataCompleted = true;
+                }
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException(
+                        "EPLAN could not complete master data for the newly created output project before symbol placement. " +
+                        "The source/reference project was not modified. " + ex.Message, ex);
+                }
+                finally
+                {
+                    try { projectMasterdata.Dispose(); }
+                    catch { }
+                }
+            }
             List<Dictionary<string, object>> expectedConnectionEdges = new List<Dictionary<string, object>>();
 
             foreach (object pageObj in pages)
@@ -380,8 +409,49 @@ internal static class ImageProjectWorkflow
                     Symbol symbol = new Symbol(library, symbolName);
                     SymbolVariant variant = new SymbolVariant();
                     variant.Initialize(symbol, variantNo);
+                    // Verify that this exact project-local SymbolVariant resolves to a valid
+                    // FunctionDefinition in the new output project before permanent placement.
+                    Function transientCheck = new Function();
+                    try
+                    {
+                        transientCheck.CreateTransient(createdProject, variant);
+                        FunctionDefinition definition = transientCheck.FunctionDefinition;
+                        if (definition == null || !definition.IsValid)
+                        {
+                            throw new InvalidOperationException(
+                                "The selected symbol variant has no valid project FunctionDefinition after EPLAN master-data completion. " +
+                                "Library=" + libraryName + ", Symbol=" + symbolName + ", Variant=" + variantNo.ToString(CultureInfo.InvariantCulture) + ".");
+                        }
+                        functionDefinitionPreflightCount++;
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new InvalidOperationException(
+                            "EPLAN could not resolve a valid FunctionDefinition for the selected symbol in the new output project. " +
+                            "Masterdata.CompleteProject and project-local symbol-library resolution were already attempted. " +
+                            "Library=" + libraryName + ", Symbol=" + symbolName + ", Variant=" + variantNo.ToString(CultureInfo.InvariantCulture) +
+                            ". Detail: " + ex.Message, ex);
+                    }
+                    finally
+                    {
+                        try { transientCheck.Dispose(); }
+                        catch { }
+                    }
+
                     Function function = new Function();
-                    function.Create(page, variant);
+                    try
+                    {
+                        function.Create(page, variant);
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new InvalidOperationException(
+                            "EPLAN Function.Create(Page, SymbolVariant) failed after a successful project-local FunctionDefinition preflight. " +
+                            "Project=" + (createdProject.ProjectName ?? "") + ", Page=" +
+                            GetInt(Get(pageSpec, "pageNumber")).ToString(CultureInfo.InvariantCulture) +
+                            ", Library=" + libraryName + ", Symbol=" + symbolName + ", Variant=" +
+                            variantNo.ToString(CultureInfo.InvariantCulture) + ". Detail: " + ex.Message, ex);
+                    }
                     function.Name = GetString(Get(symbolSpec, "deviceTag"));
                     foreach (object pinDesignationObj in AsList(Get(symbolSpec, "pinDesignations")))
                     {
@@ -549,6 +619,8 @@ internal static class ImageProjectWorkflow
             fail["sourcePageImagesCreatedBeforeFailure"] = sourceImagesCreated;
             fail["nativeSymbolsCreatedBeforeFailure"] = symbolsCreated;
             fail["nativePinDesignationsCreatedBeforeFailure"] = pinDesignationsCreated;
+            fail["projectMasterdataCompleted"] = projectMasterdataCompleted;
+            fail["functionDefinitionPreflightCount"] = functionDefinitionPreflightCount;
             fail["textObjectsCreatedBeforeFailure"] = textsCreated;
             fail["graphicalLineSegmentsCreatedBeforeFailure"] = graphicLinesCreated;
             fail["nativeConnectionLineSegmentsCreatedBeforeFailure"] = nativeConnectionLineSegmentsCreated;
