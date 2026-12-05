@@ -14,7 +14,7 @@
 - مسیر اتصال native با DynamicConnectionLine و Generate.Connections اضافه شده است؛ مسیرهای اتصال با شناسه Function و اندیس دقیق پایه اعتبارسنجی می‌شوند.
 - designationهای تأییدشدهٔ پایه‌ها با `Function.Properties.FUNC_CONNECTIONDESIGNATION[pinIndex + 1]` در property بومی EPLAN ذخیره می‌شوند؛ اندیس مدل صفرمبنای `Function.Pins` است و قبل از Build با فهرست واقعی Pinهای Variant تطبیق داده می‌شود.
 - پیش‌بررسی Add-in، Variantهای واقعی SymbolLibrary و تعداد نقاط اتصال گرافیکی را قبل از ایجاد پروژهٔ خروجی بررسی می‌کند.
-- یک Action فقط‌خواندنی برای گزارش پایه‌های منطقی `Function.Pins`، نام/Designation آن‌ها و نگاشت هر پایه به `SymbolConnPoint` سمبل `IEC_symbol/M3` از EPLAN اضافه شده است.
+- گزارش فقط‌خواندنی پایه‌های منطقی `Function.Pins`، نام/Designation آن‌ها و نگاشت هر پایه به `SymbolConnPoint` سمبل `IEC_symbol/M3` اکنون داخل پاسخ Action موجود `EplanImageProjectCapabilities` قرار دارد؛ برای جلوگیری از مشکل ثبت Action دوم، endpoint تشخیصی نیز همین Action شناخته‌شده را فراخوانی می‌کند.
 - نتیجهٔ Build تنها پس از ثبت موفق Action و مشاهدهٔ فایل `.elk` غیرخالی و پوشهٔ `.edb` اعلام می‌شود.
 - Add-in ابتدا در مسیر staging ساخته می‌شود؛ جایگزینی DLL فقط پس از درخواست Unregister انجام می‌شود.
 - راه‌انداز هویت Bridge/API و مسیر پردازهٔ EPLAN را بررسی می‌کند و به پردازه‌های نامرتبط دست نمی‌زند.
@@ -22,7 +22,7 @@
 
 ## آزمون‌های قابل اجرا در این محیط
 
-- `python -m pytest -q`: ۴۹ تست موفق، ۲ هشدار (GitHub Actions، اجرای 2026-12-05).
+- `python -m pytest -q`: ۴۹ تست موفق، ۲ هشدار در CI پیش از اصلاح مسیر ثبت Action؛ آزمون CI اصلاح مسیر embedded pin catalog در حال اجراست.
 - مرحلهٔ Parser رسمی PowerShell در GitHub Actions: موفق.
 - استخراج و بررسی نحوی JavaScript پنل وب با `node --check`: موفق.
 - فایل مدل JSON با Draft 2020-12 و تست‌های اتصال native: موفق.
