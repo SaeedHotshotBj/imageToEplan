@@ -1,0 +1,335 @@
+"""Deterministic, local-only image analysis for electrical drawing review.
+
+This module produces geometric/OCR candidates and visual overlays. It deliberately
+never emits verified EPLAN symbols or electrical connections: those require review
+and a separately validated engineering model.
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+from PIL import Image, ImageOps
+
+
+MAX_ANALYSIS_DIMENSION = 4000
+MIN_ANALYSIS_DIMENSION = 640
+MAX_LINE_CANDIDATES = 600
+MAX_JUNCTION_CANDIDATES = 400
+MAX_REGION_CANDIDATES = 200
+MAX_TEXT_CANDIDATES = 800
+
+
+def _normal_angle(dx: float, dy: float) -> float:
+    angle = math.degrees(math.atan2(dy, dx))
+    while angle > 90.0:
+        angle -= 180.0
+    while angle < -90.0:
+        angle += 180.0
+    return angle
+
+
+def _resolve_tesseract() -> str | None:
+    configured = os.environ.get("TESSERACT_CMD", "").strip()
+    candidates = [configured] if configured else []
+    located = shutil.which("tesseract")
+    if located:
+        candidates.append(located)
+    if os.name == "nt":
+        candidates.extend([
+            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+        ])
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return str(Path(candidate))
+    return None
+
+
+def _detect_text(gray: np.ndarray, scale: float, enabled: bool, language: str) -> dict[str, Any]:
+    if not enabled:
+        return {"status": "disabled", "engine": None, "items": [], "message": "OCR was disabled for this analysis."}
+
+    try:
+        import pytesseract
+        from pytesseract import Output
+    except Exception:
+        return {
+            "status": "package_missing", "engine": "Tesseract OCR",
+            "items": [], "message": "Install the local Python package pytesseract to enable OCR.",
+        }
+
+    executable = _resolve_tesseract()
+    if not executable:
+        return {
+            "status": "engine_missing", "engine": "Tesseract OCR",
+            "items": [], "message": "Install the local Tesseract executable or set TESSERACT_CMD. No cloud OCR was used.",
+        }
+
+    pytesseract.pytesseract.tesseract_cmd = executable
+    try:
+        data = pytesseract.image_to_data(
+            Image.fromarray(gray),
+            lang=language,
+            config="--psm 11",
+            output_type=Output.DICT,
+            timeout=30,
+        )
+        items: list[dict[str, Any]] = []
+        count = len(data.get("text", []))
+        for index in range(count):
+            value = str(data["text"][index]).strip()
+            try:
+                confidence = float(data["conf"][index])
+            except (TypeError, ValueError):
+                confidence = -1.0
+            if not value or confidence < 0:
+                continue
+            x = int(data["left"][index])
+            y = int(data["top"][index])
+            width = int(data["width"][index])
+            height = int(data["height"][index])
+            items.append({
+                "text": value[:255],
+                "confidence": round(max(0.0, min(1.0, confidence / 100.0)), 3),
+                "xPx": round(x / scale, 2),
+                "yPx": round(y / scale, 2),
+                "widthPx": round(width / scale, 2),
+                "heightPx": round(height / scale, 2),
+                "verified": False,
+            })
+            if len(items) >= MAX_TEXT_CANDIDATES:
+                break
+        return {
+            "status": "completed", "engine": "Tesseract OCR",
+            "language": language, "items": items,
+            "message": "OCR text is candidate data only and has not been verified.",
+        }
+    except Exception as exc:
+        return {
+            "status": "failed", "engine": "Tesseract OCR", "items": [],
+            "message": "Local OCR failed: " + str(exc)[:500],
+        }
+
+
+def analyze_image_file(
+    image_path: str | Path,
+    *,
+    page_number: int,
+    preview_directory: str | Path,
+    max_dimension: int = 2400,
+    run_ocr: bool = True,
+    ocr_language: str = "eng",
+) -> dict[str, Any]:
+    """Analyze one raster page locally and write clean/overlay preview PNGs."""
+    source_path = Path(image_path)
+    preview_dir = Path(preview_directory)
+    if not source_path.is_file():
+        raise FileNotFoundError("Source image not found: " + str(source_path))
+    if not (MIN_ANALYSIS_DIMENSION <= int(max_dimension) <= MAX_ANALYSIS_DIMENSION):
+        raise ValueError(f"max_dimension must be between {MIN_ANALYSIS_DIMENSION} and {MAX_ANALYSIS_DIMENSION}")
+    if not re.fullmatch(r"[A-Za-z0-9_+-]{2,20}", ocr_language):
+        raise ValueError("ocr_language contains unsupported characters")
+
+    raw_bytes = source_path.read_bytes()
+    source_hash = hashlib.sha256(raw_bytes).hexdigest()
+    with Image.open(source_path) as opened:
+        oriented = ImageOps.exif_transpose(opened).convert("RGB")
+        original_width, original_height = oriented.size
+        if original_width <= 0 or original_height <= 0:
+            raise ValueError("Image dimensions are invalid")
+        scale = min(1.0, float(max_dimension) / float(max(original_width, original_height)))
+        processed_width = max(1, int(round(original_width * scale)))
+        processed_height = max(1, int(round(original_height * scale)))
+        if (processed_width, processed_height) != (original_width, original_height):
+            oriented = oriented.resize((processed_width, processed_height), Image.Resampling.LANCZOS)
+        rgb = np.asarray(oriented, dtype=np.uint8)
+
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    enhanced = clahe.apply(gray)
+    blurred = cv2.GaussianBlur(enhanced, (3, 3), 0)
+    minimum_side = min(processed_width, processed_height)
+    if minimum_side < 3:
+        raise ValueError("Image is too small for stable local threshold analysis; minimum side must be at least 3 pixels.")
+    odd_block = min(51, max(3, (minimum_side // 35) | 1))
+    if odd_block > minimum_side:
+        odd_block = minimum_side if minimum_side % 2 == 1 else minimum_side - 1
+    odd_block = max(3, odd_block)
+    threshold = cv2.adaptiveThreshold(
+        blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY_INV, odd_block, 11,
+    )
+    edges = cv2.Canny(enhanced, 45, 140, apertureSize=3)
+
+    min_line_length = max(18, int(min(processed_width, processed_height) * 0.018))
+    max_line_gap = max(4, int(min(processed_width, processed_height) * 0.006))
+    hough = cv2.HoughLinesP(
+        edges, 1, np.pi / 180.0,
+        threshold=max(20, int(min(processed_width, processed_height) * 0.025)),
+        minLineLength=min_line_length,
+        maxLineGap=max_line_gap,
+    )
+
+    internal_lines: list[tuple[int, int, int, int, float, float]] = []
+    if hough is not None:
+        for raw in hough[:, 0, :]:
+            x1, y1, x2, y2 = [int(value) for value in raw]
+            dx, dy = x2 - x1, y2 - y1
+            length = math.hypot(dx, dy)
+            if length < min_line_length:
+                continue
+            angle = _normal_angle(dx, dy)
+            internal_lines.append((x1, y1, x2, y2, length, angle))
+    internal_lines.sort(key=lambda item: item[4], reverse=True)
+    internal_lines = internal_lines[:MAX_LINE_CANDIDATES]
+
+    line_items = [{
+        "x1Px": round(item[0] / scale, 2),
+        "y1Px": round(item[1] / scale, 2),
+        "x2Px": round(item[2] / scale, 2),
+        "y2Px": round(item[3] / scale, 2),
+        "lengthPx": round(item[4] / scale, 2),
+        "angleDeg": round(item[5], 2),
+        "verified": False,
+    } for item in internal_lines]
+
+    horizontal = [item for item in internal_lines if abs(item[5]) <= 10.0]
+    vertical = [item for item in internal_lines if abs(item[5]) >= 80.0]
+    intersections: list[tuple[int, int]] = []
+    seen_intersections: set[tuple[int, int]] = set()
+    tolerance = max(3, int(min(processed_width, processed_height) * 0.003))
+    for hline in horizontal[:250]:
+        hx1, hy1, hx2, hy2 = hline[:4]
+        hx_min, hx_max = sorted((hx1, hx2))
+        hy = int(round((hy1 + hy2) / 2.0))
+        for vline in vertical[:250]:
+            vx1, vy1, vx2, vy2 = vline[:4]
+            vy_min, vy_max = sorted((vy1, vy2))
+            vx = int(round((vx1 + vx2) / 2.0))
+            if hx_min - tolerance <= vx <= hx_max + tolerance and vy_min - tolerance <= hy <= vy_max + tolerance:
+                key = (int(round(vx / 4.0) * 4), int(round(hy / 4.0) * 4))
+                if key not in seen_intersections:
+                    seen_intersections.add(key)
+                    intersections.append((vx, hy))
+                    if len(intersections) >= MAX_JUNCTION_CANDIDATES:
+                        break
+        if len(intersections) >= MAX_JUNCTION_CANDIDATES:
+            break
+
+    junction_items = [{
+        "xPx": round(x / scale, 2),
+        "yPx": round(y / scale, 2),
+        "classification": "crossing_or_junction_candidate",
+        "verified": False,
+        "message": "Image geometry alone cannot determine whether this crossing is electrically connected.",
+    } for x, y in intersections]
+
+    contours, _ = cv2.findContours(threshold, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    region_items: list[dict[str, Any]] = []
+    min_area = max(90, int(processed_width * processed_height * 0.000015))
+    max_area = int(processed_width * processed_height * 0.04)
+    for contour in sorted(contours, key=cv2.contourArea, reverse=True):
+        x, y, width, height = cv2.boundingRect(contour)
+        area = width * height
+        if area < min_area or area > max_area:
+            continue
+        if width < 8 or height < 8:
+            continue
+        ratio = width / float(height)
+        if ratio > 12.0 or ratio < 0.08:
+            continue
+        region_items.append({
+            "xPx": round(x / scale, 2),
+            "yPx": round(y / scale, 2),
+            "widthPx": round(width / scale, 2),
+            "heightPx": round(height / scale, 2),
+            "areaPx": round(area / (scale * scale), 2),
+            "classification": "unclassified_region_candidate",
+            "verified": False,
+        })
+        if len(region_items) >= MAX_REGION_CANDIDATES:
+            break
+
+    deskew_angles = [item[5] for item in horizontal if item[4] >= min_line_length * 1.5]
+    deskew_angle = float(np.median(deskew_angles)) if deskew_angles else 0.0
+    deskew_confidence = "medium" if len(deskew_angles) >= 8 else "low"
+    if abs(deskew_angle) < 0.15:
+        deskew_angle = 0.0
+
+    text_report = _detect_text(gray, scale, run_ocr, ocr_language)
+
+    preview_dir.mkdir(parents=True, exist_ok=True)
+    page_name = f"page_{page_number:03d}"
+    clean_name = page_name + "_clean.png"
+    overlay_name = page_name + "_overlay.png"
+    clean = cv2.cvtColor(255 - threshold, cv2.COLOR_GRAY2BGR)
+    overlay = bgr.copy()
+    for x1, y1, x2, y2, _length, _angle in internal_lines[:250]:
+        cv2.line(overlay, (x1, y1), (x2, y2), (255, 110, 30), 1, cv2.LINE_AA)
+    for x, y in intersections[:250]:
+        cv2.circle(overlay, (x, y), 5, (0, 165, 255), 2, cv2.LINE_AA)
+    for item in region_items[:100]:
+        x = int(round(item["xPx"] * scale))
+        y = int(round(item["yPx"] * scale))
+        width = int(round(item["widthPx"] * scale))
+        height = int(round(item["heightPx"] * scale))
+        cv2.rectangle(overlay, (x, y), (x + width, y + height), (180, 80, 255), 1, cv2.LINE_AA)
+    encoded_clean_ok, encoded_clean = cv2.imencode(".png", clean)
+    if not encoded_clean_ok:
+        raise OSError("Could not encode cleaned image preview")
+    (preview_dir / clean_name).write_bytes(encoded_clean.tobytes())
+    encoded_overlay_ok, encoded_overlay = cv2.imencode(".png", overlay)
+    if not encoded_overlay_ok:
+        raise OSError("Could not encode line/region overlay preview")
+    (preview_dir / overlay_name).write_bytes(encoded_overlay.tobytes())
+
+    return {
+        "pageNumber": int(page_number),
+        "sourceFile": source_path.name,
+        "sourceSha256": source_hash,
+        "image": {
+            "widthPx": original_width,
+            "heightPx": original_height,
+            "processedWidthPx": processed_width,
+            "processedHeightPx": processed_height,
+            "scale": round(scale, 6),
+        },
+        "preprocessing": {
+            "exifOrientationApplied": True,
+            "grayscale": True,
+            "contrastEnhancement": "CLAHE",
+            "adaptiveThreshold": True,
+            "deskew": {
+                "recommendedRotationDeg": round(-deskew_angle, 3),
+                "confidence": deskew_confidence,
+                "supportingLineCount": len(deskew_angles),
+                "applied": False,
+            },
+        },
+        "lineSegments": line_items,
+        "junctionCandidates": junction_items,
+        "regionCandidates": region_items,
+        "textAnalysis": text_report,
+        "symbolAnalysis": {
+            "status": "not_configured",
+            "candidates": [],
+            "message": "No trained/curated local electrical-symbol detector is configured. Region proposals are not treated as recognized symbols.",
+        },
+        "electricalConnections": [],
+        "review": {
+            "required": True,
+            "verifiedObjectsCreated": 0,
+            "electricalConnectionsInferred": 0,
+            "message": "All candidates are unverified. Hough-line intersections are not assumed to be electrical junctions.",
+        },
+        "previewFiles": {"clean": clean_name, "overlay": overlay_name},
+    }
