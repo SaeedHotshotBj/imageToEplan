@@ -48,6 +48,118 @@ def test_empty_draft_page_is_blocked_from_creating_a_blank_elk():
     assert any("no analyzed drawing objects" in error for error in errors)
 
 
+def test_source_image_only_reference_page_passes_without_fake_vector_objects():
+    model = base_model()
+    page = model["pages"][0]
+    page["symbols"] = []
+    page["texts"] = []
+    page["graphicsLines"] = []
+    page["sourceImageOnly"] = True
+    page["sourceWidthPx"] = 1280
+    page["sourceHeightPx"] = 960
+    assert validate_model_local(model, {"page_001.png"}) == []
+
+
+def test_source_image_only_page_requires_real_source_and_pixel_dimensions():
+    model = base_model()
+    page = model["pages"][0]
+    page["symbols"] = []
+    page["texts"] = []
+    page["graphicsLines"] = []
+    page["sourceImageOnly"] = True
+    page["sourceWidthPx"] = 0
+    page["sourceHeightPx"] = 960
+    errors = validate_model_local(model, set())
+    assert any("sourceFile" in item for item in errors)
+    assert any("sourceWidthPx" in item for item in errors)
+
+
+def test_source_image_only_page_cannot_claim_vector_objects():
+    model = base_model()
+    page = model["pages"][0]
+    page["sourceImageOnly"] = True
+    page["sourceWidthPx"] = 1280
+    page["sourceHeightPx"] = 960
+    errors = validate_model_local(model, {"page_001.png"})
+    assert any("cannot contain unreviewed vector objects" in item for item in errors)
+
+
+def test_reference_model_endpoint_creates_source_image_pages_and_restores_latest_job(tmp_path, monkeypatch):
+    import json
+    import uuid
+    from fastapi.testclient import TestClient
+    from app import main as api
+
+    workspace = tmp_path / "workspace"
+    config_path = tmp_path / "api_config.json"
+    template = tmp_path / "GB_tpl001.ept"
+    template.write_bytes(b"test template")
+    config_path.write_text(json.dumps({
+        "api_token": "R" * 64,
+        "bridge_config_path": str(tmp_path / "bridge.config.json"),
+        "workspace_root": str(workspace),
+    }), encoding="utf-8")
+    monkeypatch.setattr(api, "CONFIG_PATH", config_path)
+
+    job_id = str(uuid.uuid4())
+    job_folder = workspace / "jobs" / job_id
+    source_folder = job_folder / "source"
+    source_folder.mkdir(parents=True)
+    (job_folder / "archives").mkdir()
+    (source_folder / "page_001.jpg").write_bytes(b"fake-jpeg-one")
+    (source_folder / "page_002.jpg").write_bytes(b"fake-jpeg-two")
+    now = "2026-12-03T00:00:00+00:00"
+    meta = {
+        "jobId": job_id, "projectName": "project123", "status": "images_received",
+        "createdAt": now, "updatedAt": now, "imageCount": 2, "totalBytes": 24,
+        "modelReady": False, "validated": False, "buildStarted": False,
+        "images": [
+            {"index": 1, "originalName": "photo_1.jpg", "storedName": "page_001.jpg", "inferredPageNumber": 1, "width": 1280, "height": 960},
+            {"index": 2, "originalName": "photo_2.jpg", "storedName": "page_002.jpg", "inferredPageNumber": 2, "width": 960, "height": 1280},
+        ],
+        "archives": [],
+    }
+    (job_folder / "job.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    calls = []
+    def fake_bridge_request(method, path, payload=None, timeout=30):
+        calls.append((method, path, payload))
+        if method == "GET" and path == "/image-project/capabilities":
+            return {"ok": True, "templates": [{"name": "GB_tpl001", "path": str(template)}]}
+        if method == "POST" and path == "/image-project/validate":
+            return {"ok": True, "stage": "eplan_validation", "pageCount": 2}
+        raise AssertionError("Unexpected Bridge call: " + method + " " + path)
+    monkeypatch.setattr(api, "bridge_request", fake_bridge_request)
+
+    client = TestClient(api.app)
+    headers = {"Authorization": "Bearer " + "R" * 64}
+    prepared = client.post(
+        f"/v1/jobs/{job_id}/reference-model",
+        headers=headers,
+        json={"project_name": "project123", "templatePath": str(template)},
+    )
+    assert prepared.status_code == 200, prepared.text
+    result = prepared.json()
+    assert result["mode"] == "source_image_reference"
+    assert result["pageCount"] == 2
+
+    model = client.get(f"/v1/jobs/{job_id}/model", headers=headers).json()
+    assert [page["pageNumber"] for page in model["pages"]] == [1, 2]
+    assert all(page["sourceImageOnly"] is True for page in model["pages"])
+    assert model["pages"][0]["sourceWidthPx"] == 1280
+    assert model["pages"][1]["sourceHeightPx"] == 1280
+    assert all(page["symbols"] == [] and page["texts"] == [] and page["graphicsLines"] == [] for page in model["pages"])
+
+    latest = client.get("/v1/jobs/latest", headers=headers)
+    assert latest.status_code == 200
+    assert latest.json()["jobId"] == job_id
+
+    validation = client.post(f"/v1/jobs/{job_id}/validate", headers=headers)
+    assert validation.status_code == 200, validation.text
+    assert validation.json()["ok"] is True
+    assert any(call[1] == "/image-project/validate" for call in calls)
+
+
 def test_unverified_symbol_is_blocked():
     model = base_model()
     model["pages"][0]["symbols"][0]["verified"] = False
