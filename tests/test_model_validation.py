@@ -943,6 +943,23 @@ def test_addin_copies_system_symbol_library_into_output_project_before_function_
     assert "could not add symbol library" in helper
 
 
+
+def test_addin_completes_output_masterdata_and_preflights_function_definition():
+    source = (ROOT / "AddIn" / "src" / "EplanImageProjectAddin.cs").read_text(encoding="utf-8")
+    build_start = source.index("public static bool BuildCurrentJob()")
+    build_end = source.index("private static SymbolLibraryLease OpenSymbolLibrary", build_start)
+    build = source[build_start:build_end]
+    assert "projectMasterdata.CompleteProject(createdProject);" in build
+    assert build.index("projectMasterdata.CompleteProject(createdProject);") < build.index("page.Create(createdProject")
+    assert "transientCheck.CreateTransient(createdProject, variant);" in build
+    assert "FunctionDefinition definition = transientCheck.FunctionDefinition;" in build
+    assert "definition == null || !definition.IsValid" in build
+    assert build.index("transientCheck.CreateTransient(createdProject, variant);") < build.index("function.Create(page, variant);")
+    assert "successful project-local FunctionDefinition preflight" in build
+    assert "projectMasterdata.Dispose()" in build
+    assert "transientCheck.Dispose()" in build
+
+
 def test_addin_embeds_read_only_symbol_pin_catalog_in_capabilities_action():
     source = (ROOT / "AddIn" / "src" / "EplanImageProjectAddin.cs").read_text(encoding="utf-8")
     assert 'Name = "EplanImageProjectCapabilities"' in source
