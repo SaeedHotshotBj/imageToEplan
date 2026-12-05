@@ -1148,6 +1148,32 @@ def test_addin_build_result_exposes_masterdata_and_function_definition_preflight
     assert "functionDefinitionPreflightCount++;" in build
 
 
+
+def test_restore_overlays_preserve_local_image_pipeline_and_eplan_writer():
+    pairs = [
+        ("AddIn/src/EplanImageProjectAddin.cs", "bootstrap-overrides/AddIn/src/EplanImageProjectAddin.cs"),
+        ("api/app/main.py", "bootstrap-overrides/api/app/main.py"),
+        ("api/app/local_vision.py", "bootstrap-overrides/api/app/local_vision.py"),
+        ("api/requirements.txt", "bootstrap-overrides/api/requirements.txt"),
+        ("web/index.html", "bootstrap-overrides/web/index.html"),
+        ("tests/test_model_validation.py", "bootstrap-overrides/tests/test_model_validation.py.overlay"),
+        ("RESTORE_SOURCE.bat", "bootstrap-overrides/RESTORE_SOURCE.bat"),
+        ("docs/LOCAL_IMAGE_ANALYSIS_FA.md", "bootstrap-overrides/docs/LOCAL_IMAGE_ANALYSIS_FA.md"),
+        ("docs/EPLAN_API_NOTES.md", "bootstrap-overrides/docs/EPLAN_API_NOTES.md"),
+    ]
+    for source_name, overlay_name in pairs:
+        source = (ROOT / source_name).read_bytes()
+        overlay = (ROOT / "bootstrap-overrides" / Path(overlay_name).relative_to("bootstrap-overrides")).read_bytes()
+        assert source == overlay, f"Restore overlay is stale: {overlay_name}"
+
+    restore_script = (ROOT / "RESTORE_SOURCE.bat").read_text(encoding="utf-8")
+    assert "api\\app\\local_vision.py" in restore_script
+    assert "api\\requirements.txt" in restore_script
+    assert "docs\\LOCAL_IMAGE_ANALYSIS_FA.md" in restore_script
+    assert "$req=Join-Path $root 'api\\requirements-dev.txt';" in restore_script
+    assert "api\\requirements.txt','api\\requirements.txt" not in restore_script
+
+
 def _synthetic_electrical_image_bytes():
     import io
     from PIL import Image, ImageDraw
