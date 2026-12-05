@@ -21,8 +21,24 @@ jobs:
         run: |
           $tokens = $null
           $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'Run-All.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
+          $launcherAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'Run-All.ps1'), [ref]$tokens, [ref]$errors)
           if ($errors.Count -gt 0) { $errors | Format-List; exit 1 }
+
+          # Execute the actual helper from Run-All.ps1 against an EPLAN-style
+          # launch command to ensure the executable path is separated from
+          # /Variant arguments before filesystem comparisons.
+          $pathFunction = $launcherAst.Find({
+              param($node)
+              $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-EplanExecutablePath'
+          }, $true)
+          if ($null -eq $pathFunction) { throw 'Get-EplanExecutablePath was not found in Run-All.ps1.' }
+          Invoke-Expression $pathFunction.Extent.Text
+          $sampleLaunch = '"/opt/EPLAN Platform/2022/Bin/Eplan.exe" /Variant:"Electric P8"'
+          $parsedExecutable = Get-EplanExecutablePath $sampleLaunch
+          $expectedExecutable = [IO.Path]::GetFullPath('/opt/EPLAN Platform/2022/Bin/Eplan.exe')
+          if ($parsedExecutable -ne $expectedExecutable) {
+              throw "EPLAN executable path parser returned '$parsedExecutable' instead of '$expectedExecutable'."
+          }
 
           $restoreLine = Get-Content (Join-Path $PWD 'RESTORE_SOURCE.bat') | Where-Object { $_ -like 'powershell.exe *-Command *' } | Select-Object -First 1
           if (!$restoreLine) { throw 'RESTORE_SOURCE.bat does not contain its PowerShell restore command.' }
