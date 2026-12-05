@@ -81,7 +81,7 @@ def test_source_image_only_page_cannot_claim_vector_objects():
     page["sourceWidthPx"] = 1280
     page["sourceHeightPx"] = 960
     errors = validate_model_local(model, {"page_001.png"})
-    assert any("cannot contain unreviewed vector objects" in item for item in errors)
+    assert any("sourceImageOnly pages cannot contain vector objects or electrical connections" in item for item in errors)
 
 
 def test_reference_model_endpoint_creates_source_image_pages_and_restores_latest_job(tmp_path, monkeypatch):
@@ -174,11 +174,12 @@ def test_unknown_source_image_is_blocked():
     assert any("does not belong to this job" in error for error in errors)
 
 
-def test_electrical_connections_are_blocked_in_writer_v01():
+def test_legacy_text_endpoint_format_is_rejected_for_native_connections():
     model = base_model()
-    model["pages"][0]["connections"] = [{"from": "-Q1:1", "to": "-M1:U1", "verified": True}]
+    model["pages"][0]["connections"] = [{"id": "wire-1", "from": "-Q1:1", "to": "-M1:U1", "confidence": 0.99, "verified": True}]
     errors = validate_model_local(model, {"page_001.png"})
-    assert any("electrical connections are not enabled" in error for error in errors)
+    assert any("from endpoint must be an object" in error for error in errors)
+    assert any("to endpoint must be an object" in error for error in errors)
 
 
 def test_duplicate_page_numbers_are_blocked():
@@ -188,11 +189,9 @@ def test_duplicate_page_numbers_are_blocked():
     assert any("duplicated" in error for error in errors)
 
 
-def test_connection_model_is_rejected_until_native_pin_writer_exists():
-    model = base_model()
-    model["pages"][0]["connections"] = [{"from": "-Q1:1", "to": "-M1:U1", "verified": True}]
-    errors = validate_model_local(model, {"page_001.png"})
-    assert any("electrical connections are not enabled" in error for error in errors)
+def test_verified_native_pin_connection_model_is_accepted():
+    model = native_connection_model()
+    assert validate_model_local(model, {"page_001.png"}) == []
 
 
 def test_zip_photo_files_are_naturally_sorted_and_page_number_inferred(tmp_path, monkeypatch):
@@ -872,8 +871,8 @@ def test_addin_native_writer_uses_real_eplan_connection_objects_and_exact_pin_ve
     assert "connectionLine.SetGraphics(route[i], route[i + 1]);" in source
     assert "new Generate().Connections(createdProject);" in source
     assert "HasNativeConnection(fromFunction, fromPinIndex, toFunction, toPinIndex)" in source
-    assert "StartSymbolConnPoint.Index == sourcePinIndex" in source
-    assert "EndSymbolConnPoint.Index == targetPinIndex" in source
+    assert "startPoint.Index == sourcePinIndex" in source
+    assert "endPoint.Index == targetPinIndex" in source
     assert "GetInstalledSymbolPinCount(currentProject, symbolSpec)" in source
 
 
