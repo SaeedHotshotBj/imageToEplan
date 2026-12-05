@@ -7,6 +7,7 @@
 - شماره صفحه و عنوان/توضیحی که واقعاً در تصویر دیده می‌شود.
 - شناسه یکتای صفحه‌ای، Library، Symbol، Variant، نوع/نام قابل نمایش و Device Tag هر Function.
 - شماره ترمینال‌ها، رفرنس‌ها، تگ کابل، نام سیم، شماره سیم و متن‌ها به‌صورت داده‌های مجزا.
+- برای هر Symbol، designation پایه‌های منطقی در `pinDesignations` با `pinIndex` صفرمبنای `Function.Pins`، مقدار `designation`، confidence و `verified=true`؛ Writer این مقدار را در property بومی `FUNC_CONNECTIONDESIGNATION[pinIndex + 1]` ثبت می‌کند.
 - مکان هر Object با واحد mm، پس از تعیین محدوده صفحه و مقیاس واقعی؛ در صورت نیاز جهت Symbol با rotationDeg برابر 0، 90، 180 یا 270 درجه.
 - نقاط ابتدا و انتهای خطوط گرافیکیِ غیرالکتریکی.
 - اتصال الکتریکی Pin-to-Pin با شناسه دو Symbol و اندیس دقیق پایهٔ منطقی هر Function در `Function.Pins`، به‌همراه نگاشت `Pin.SymbolConnPoint` به نقطهٔ گرافیکی سمبل.
@@ -20,6 +21,8 @@
 - `verified=false` بگذار.
 - توضیح در `reviewNote` بده.
 - به‌جای انتخاب دلخواه نوع Symbol، آن را unresolved نگه دار.
+
+`pinDesignations` و `connections` دو کاربرد متفاوت دارند: اولی designation متنی/منطقی هر پایه را در Function ذخیره می‌کند؛ دومی سیم واقعی بین دو پایه ایجاد می‌کند. برای مثال، `pinDesignations: [{"pinIndex":0,"designation":"U","confidence":0.98,"verified":true}]` مقدار U را در property بومی EPLAN می‌نویسد. این designation نباید صرفاً از ترتیب ظاهری یا حدس ساخته شود.
 
 ## تفاوت خط گرافیکی و اتصال الکتریکی
 
