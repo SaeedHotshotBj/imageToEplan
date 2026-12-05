@@ -264,6 +264,8 @@ internal static class ImageProjectWorkflow
         int nativeConnectionLineSegmentsCreated = 0;
         int requestedNativeConnections = 0;
         int nativeConnectionsVerified = 0;
+        bool projectMasterdataCompleted = false;
+        int functionDefinitionPreflightCount = 0;
         try
         {
             jobDir = GetCurrentJobDirectory();
@@ -303,6 +305,7 @@ internal static class ImageProjectWorkflow
                 try
                 {
                     projectMasterdata.CompleteProject(createdProject);
+                    projectMasterdataCompleted = true;
                 }
                 catch (Exception ex)
                 {
@@ -419,6 +422,7 @@ internal static class ImageProjectWorkflow
                                 "The selected symbol variant has no valid project FunctionDefinition after EPLAN master-data completion. " +
                                 "Library=" + libraryName + ", Symbol=" + symbolName + ", Variant=" + variantNo.ToString(CultureInfo.InvariantCulture) + ".");
                         }
+                        functionDefinitionPreflightCount++;
                     }
                     catch (Exception ex)
                     {
@@ -615,6 +619,8 @@ internal static class ImageProjectWorkflow
             fail["sourcePageImagesCreatedBeforeFailure"] = sourceImagesCreated;
             fail["nativeSymbolsCreatedBeforeFailure"] = symbolsCreated;
             fail["nativePinDesignationsCreatedBeforeFailure"] = pinDesignationsCreated;
+            fail["projectMasterdataCompleted"] = projectMasterdataCompleted;
+            fail["functionDefinitionPreflightCount"] = functionDefinitionPreflightCount;
             fail["textObjectsCreatedBeforeFailure"] = textsCreated;
             fail["graphicalLineSegmentsCreatedBeforeFailure"] = graphicLinesCreated;
             fail["nativeConnectionLineSegmentsCreatedBeforeFailure"] = nativeConnectionLineSegmentsCreated;
