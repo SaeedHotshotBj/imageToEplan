@@ -442,7 +442,11 @@ try {
     if ($reg.ok -ne $true) { throw ('EPLAN Add-in registration failed: ' + ($reg | ConvertTo-Json -Compress -Depth 5)) }
     $caps = Invoke-Bridge 'GET' '/image-project/capabilities' $null 60
     if ($caps.ok -ne $true -or $caps.apiGeneration -ne '2.9') { throw ('Add-in capabilities action failed: ' + ($caps | ConvertTo-Json -Compress -Depth 6)) }
-    Write-Host "EPLAN Add-in is responding. Templates found: $(@($caps.templates).Count)" -ForegroundColor Green
+    $nativeObjects = @($caps.supportedNativeObjects)
+    if ($nativeObjects -notcontains 'SourcePageImage') {
+        throw 'The active EPLAN Add-in is an older build and does not support source-image reference pages. Close every EPLAN window completely, confirm Eplan.exe/W3u.exe have exited, then run RUN.bat again so the updated Add-in is loaded into a fresh EPLAN process.'
+    }
+    Write-Host "EPLAN Add-in is responding and SourcePageImage is supported. Templates found: $(@($caps.templates).Count)" -ForegroundColor Green
     if (@($caps.templates).Count -eq 0) { Write-Warning 'EPLAN reports no .ept templates. Install/configure a project template before building.' }
 
     Write-Step '6/8 - Create the authenticated local API configuration'
@@ -535,11 +539,40 @@ try {
         if ($existingApi.service -ne 'EPLAN Image-to-Project API' -or -not [string]::Equals($expectedRoot,$reportedRoot,[StringComparison]::OrdinalIgnoreCase)) {
             throw "Port $ApiPort is occupied by a different API process/package; it was not stopped."
         }
-    } else {
-        $outLog = Join-Path $ApiLogRoot 'uvicorn.out.log'
-        $errLog = Join-Path $ApiLogRoot 'uvicorn.err.log'
-        Start-Process -FilePath $venvPython -ArgumentList @('-m','uvicorn','app.main:app','--host','127.0.0.1','--port',[string]$ApiPort,'--log-level','info') -WorkingDirectory $ApiRoot -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog | Out-Null
+
+        # A matching package root does not mean the already-running Python process
+        # has loaded the current source files. Restart only the exact venv/Uvicorn
+        # process owned by this package so code updates are not silently ignored.
+        $expectedPython = [IO.Path]::GetFullPath($venvPython)
+        $ownedApiProcesses = @(
+            Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.ExecutablePath -and $_.CommandLine -and
+                [string]::Equals([IO.Path]::GetFullPath([string]$_.ExecutablePath), $expectedPython, [StringComparison]::OrdinalIgnoreCase) -and
+                $_.CommandLine -match '(?i)(?:^|\s)-m\s+uvicorn(?:\s|$)' -and
+                $_.CommandLine -match '(?i)app\.main:app' -and
+                $_.CommandLine -match '(?i)--port\s+' + [string]$ApiPort
+            }
+        )
+        if ($ownedApiProcesses.Count -eq 0) {
+            throw "Port $ApiPort serves this package, but its process could not be matched safely to this package's exact virtual-environment interpreter. It was not stopped; close that API process manually before retrying."
+        }
+        foreach ($apiProcess in $ownedApiProcesses) {
+            Stop-Process -Id ([int]$apiProcess.ProcessId) -Force -ErrorAction Stop
+        }
+        $apiStopDeadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $apiStopDeadline -and (Test-TcpPort '127.0.0.1' $ApiPort)) {
+            Start-Sleep -Milliseconds 250
+        }
+        if (Test-TcpPort '127.0.0.1' $ApiPort) {
+            throw "The previous package API process did not release port $ApiPort; no replacement was started."
+        }
+        Write-Host 'Stopped the previous API process owned by this package; the updated Python source will be loaded.' -ForegroundColor Green
     }
+
+    $outLog = Join-Path $ApiLogRoot 'uvicorn.out.log'
+    $errLog = Join-Path $ApiLogRoot 'uvicorn.err.log'
+    Start-Process -FilePath $venvPython -ArgumentList @('-m','uvicorn','app.main:app','--host','127.0.0.1','--port',[string]$ApiPort,'--log-level','info') -WorkingDirectory $ApiRoot -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog | Out-Null
     $deadline = (Get-Date).AddSeconds(60)
     $apiHealthy = $false
     do {
