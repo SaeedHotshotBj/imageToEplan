@@ -631,7 +631,7 @@ def _analyze_job_images(canonical: str, payload: dict[str, Any]) -> dict[str, An
         max_dimension = payload.get("maxDimension", 2400)
         if isinstance(max_dimension, bool) or not isinstance(max_dimension, int) or not (640 <= max_dimension <= 4000):
             raise HTTPException(status_code=422, detail="maxDimension must be an integer from 640 to 4000.")
-        run_ocr = payload.get("runOcr", True)
+        run_ocr = payload.get("runOcr", False)
         if not isinstance(run_ocr, bool):
             raise HTTPException(status_code=422, detail="runOcr must be a boolean.")
         ocr_language = payload.get("ocrLanguage", "eng")
