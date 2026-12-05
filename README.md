@@ -4,7 +4,7 @@ This repository provides a **Windows-local, one-button EPLAN integration** for r
 
 ## Important scope statement
 
-The project currently implements the local image intake, FastAPI service, fixed/allow-listed Bridge routes, and an EPLAN 2022 Add-in that creates Circuit pages, symbol-backed functions, text, and verified graphic lines. It does **not** yet perform reliable automatic electrical-schematic recognition from pixels, and it does **not** write native pin-to-pin electrical connections. Therefore, a folder of photos is not yet converted unattended into a complete, electrically connected schematic. Empty/unreviewed drafts are intentionally blocked from Build.
+The project implements local image intake, a FastAPI service, fixed/allow-listed Bridge routes, and an EPLAN 2022 Add-in that creates Circuit pages, symbol-backed functions, text, decorative graphic lines, and **native pin-to-pin connection routes from an explicitly reviewed engineering model**. The native connection writer uses EPLAN `DynamicConnectionLine` placements followed by `Generate.Connections(Project)`, then checks the exact endpoint functions and requested graphical pin indexes. It does **not** yet perform reliable automatic schematic recognition from raw pixels. Therefore, uploading a folder of photos alone does not produce a complete editable schematic: symbols, tags, coordinates, pin mappings, and wire routes still require engineering analysis and verification. Empty/unreviewed drafts are intentionally blocked from Build. The Add-in has not yet been compiled and exercised on the target Windows/EPLAN 2022 installation; see the validation notes below.
 
 ## Windows startup
 
@@ -39,4 +39,4 @@ The generic arbitrary EPLAN action route does not exist in this Bridge; only fix
 
 ## Validation
 
-Python tests run with `python -m pytest -q`. The CI workflow runs them on pushes and pull requests. The Add-in must be compiled and tested on the actual Windows/EPLAN 2022 installation; this repository cannot certify that EPLAN runtime test from a non-Windows environment.
+Python/API model tests and source-contract tests run in GitHub Actions. The Add-in must still be compiled against the actual Windows/EPLAN 2022 DLLs and exercised in a live project, including one real native pin-to-pin test; CI on Linux cannot certify EPLAN runtime behavior.
