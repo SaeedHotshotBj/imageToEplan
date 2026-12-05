@@ -36,7 +36,7 @@
     </div>
     <div id="templateInfo" class="muted">EPLAN و Bridge باید روی همین کامپیوتر فعال باشند. توکن فقط در حافظهٔ همین صفحه نگهداری می‌شود.</div>
     <div class="actions"><button id="readSymbolPins" class="btn ghost" disabled>خواندن نقاط اتصال سمبل IEC_symbol / M3 از EPLAN</button></div>
-    <p class="muted">این گزارش فقط‌خواندنی است. index نقاط اتصال گرافیکی نماد را از کتابخانهٔ نصب‌شده می‌خواند و به‌تنهایی شمارهٔ ترمینال یا نگاشت منطقی پایه را تعیین نمی‌کند.</p>
+    <p class="muted">این گزارش فقط‌خواندنی است. هم پایه‌های منطقی Function.Pins و نام/Designation آن‌ها را می‌خواند، هم نگاشت هر پایه به نقطهٔ گرافیکی SymbolConnectionPoint را نشان می‌دهد. pinIndex در مدل، index صفرمبنای Function.Pins است؛ نه شمارهٔ چاپ‌شدهٔ ترمینال و نه index گرافیکی.</p>
   </section>
 
   <div class="grid">
@@ -321,7 +321,7 @@
     const names = activeJob.images.map(x => x.originalName).join('\\n');
     const pinCatalogText = symbolPinCatalog
       ? JSON.stringify(symbolPinCatalog, null, 2)
-      : 'PIN CATALOG NOT READ. Do not invent pinIndex values; leave connections empty when the exact symbol graphical pin mapping is not known.';
+      : 'PIN CATALOG NOT READ. Do not invent logical pinIndex values; leave connections empty when the exact Function.Pins index and SymbolConnectionPoint mapping are not known.';
     const prompt = `این تصاویر، صفحات یک نقشه برق برای بازسازی مهندسی در EPLAN Electric P8 2022 / API 2.9 هستند. همه تصاویر پیوست‌شده را صفحه‌به‌صفحه تحلیل کن و فقط مدل JSON کامل مطابق schemaVersion=1.0 تولید کن. هدف خروجی، عناصر native قابل‌ویرایش EPLAN است، نه جای‌گذاری عکس به‌عنوان نقشه.
 
 نام پروژه: ${$('projectName').value.trim()}
@@ -336,10 +336,10 @@ ${pinCatalogText}
 1) هر صفحه را مستقل تحلیل کن. جهت تصویر، مبدأ صفحه، مقیاس و کادر را از خود صفحه تعیین کن؛ چرخش 90/180/270 درجه را فقط با شواهد تصویری و علامت کادر تشخیص بده. موارد مبهم را حدس نزن.
 2) برای هر سمبل، library، symbol و variant واقعی EPLAN را انتخاب کن. وجود سمبل و Variant را در EPLAN 2022 تطبیق بده. هر سمبل باید id یکتای صفحه‌ای، deviceTag، مختصات xMm/yMm و rotationDeg (فقط 0/90/180/270) داشته باشد.
 3) متن، تگ، شمارهٔ ترمینال، designation پایه و شماره سیم را دقیق رونویسی کن. اگر قابل خواندن نیست، آن را به‌عنوان مورد بررسی با verified=false گزارش بده؛ آن را به متن نهاییِ تأییدشده تبدیل نکن.
-4) برای هر پایه، اندیس گرافیکی صحیح را از نسخهٔ همان سمبل در EPLAN تعیین کن. pinIndex در JSON اندیس صفرمبنای Function.GraphicalConnectionPoints است، نه الزاماً شمارهٔ چاپ‌شدهٔ ترمینال. فایل Symbol Pin Catalog فقط نقاط گرافیکی را نشان می‌دهد و به‌تنهایی نام/شمارهٔ منطقی پایه را ثابت نمی‌کند.
+4) pinIndex در JSON باید اندیس صفرمبنای Function.Pins (پایه منطقی Function) باشد، نه اندیس GraphicalConnectionPoints و نه شمارهٔ چاپ‌شدهٔ ترمینال. گزارش Pin Catalog هر پایهٔ منطقی را همراه Name، Designation، SymbolConnectionPoint index و موقعیت گرافیکی نشان می‌دهد. فقط پایه‌ای قابل اتصال است که به SymbolConnectionPoint واقعی نگاشت شده باشد.
 5) اتصالات الکتریکی را فقط در صورتی بساز که هر دو سمبل، پایهٔ مبدأ و مقصد و مسیر سیم از روی نقشه بدون ابهام قابل ردیابی باشند. ساختار اتصال:
    {"id":"wire-001","from":{"symbolId":"symbol-a","pinIndex":0},"to":{"symbolId":"symbol-b","pinIndex":1},"waypoints":[{"xMm":100.0,"yMm":80.0}],"confidence":0.97,"verified":true}
-   waypoints نقاط میانی مسیر بر حسب mm نسبت به مبدأ صفحه هستند؛ نقطهٔ شروع و پایان را Writer از مختصات پایه‌های واقعی EPLAN می‌گیرد. راه‌های شاخه‌دار را به اتصال‌های جداگانه با endpointهای واضح تقسیم کن.
+   waypoints نقاط میانی مسیر بر حسب mm نسبت به مبدأ صفحه هستند؛ نقطهٔ شروع و پایان را Writer از Pin.SymbolConnectionPoint واقعی در EPLAN می‌گیرد. راه‌های شاخه‌دار را به اتصال‌های جداگانه با endpointهای واضح تقسیم کن.
 6) اگر نگاشت شماره پایه یا مسیر مبهم است، connections را خالی بگذار و reviewNote بنویس. verified=true را صرفاً بر اساس confidence تنظیم نکن؛ باید شاهد تصویری واضح و تطبیق واقعی سمبل/پایه وجود داشته باشد.
 7) graphicsLines فقط برای عناصر گرافیکی غیرالکتریکی مثل کادر و خط راهنماست. هر سیم الکتریکی باید در connections باشد؛ خط گرافیکی جایگزین اتصال نیست.
 8) از sourceImageOnly استفاده نکن؛ هدف پروژهٔ برداری است. می‌توان sourceFile را برای ردگیری تصویر اصلی حفظ کرد، ولی پروژه باید با symbols/texts/graphicsLines/connections واقعی بازسازی شود.
