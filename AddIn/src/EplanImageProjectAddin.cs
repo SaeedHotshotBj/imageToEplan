@@ -77,9 +77,9 @@ internal static class ImageProjectWorkflow
                 { "ok", true }, { "apiGeneration", "2.9" }, { "eplanVersion", "2022" },
                 { "templatesDirectory", templatesDir }, { "templates", templates },
                 { "supportedPageTypes", new string[] { "Circuit" } },
-                { "supportedNativeObjects", new string[] { "SymbolReference/Function", "Text", "GraphicLine" } },
+                { "supportedNativeObjects", new string[] { "SymbolReference/Function", "Text", "GraphicLine", "SourcePageImage" } },
                 { "electricalConnections", false },
-                { "notes", new string[] { "Only verified model objects are written.", "Graphic lines are not electrical connections.", "Connection generation is intentionally disabled until verified pin-to-pin topology is supplied and tested." } }
+                { "notes", new string[] { "Only verified model objects are written.", "SourcePageImage mode places the original scan image on an EPLAN page as a raster reference.", "A raster reference page is not a vectorized or electrically connected schematic.", "Graphic lines are not electrical connections.", "Connection generation is intentionally disabled until verified pin-to-pin topology is supplied and tested." } }
             };
             WriteJson(outFile, result);
             return true;
@@ -129,6 +129,7 @@ internal static class ImageProjectWorkflow
         int symbolsCreated = 0;
         int textsCreated = 0;
         int graphicLinesCreated = 0;
+        int sourceImagesCreated = 0;
         try
         {
             jobDir = GetCurrentJobDirectory();
@@ -170,6 +171,57 @@ internal static class ImageProjectWorkflow
                     page.Properties.PAGE_NOMINATIOMN = pageDescription;
                 }
                 pagesCreated++;
+
+                if (IsTrue(Get(pageSpec, "sourceImageOnly")))
+                {
+                    string sourceName = GetString(Get(pageSpec, "sourceFile"));
+                    if (String.IsNullOrWhiteSpace(sourceName) || !String.Equals(sourceName, Path.GetFileName(sourceName), StringComparison.Ordinal))
+                        throw new InvalidDataException("Unsafe source image filename on page " + GetInt(Get(pageSpec, "pageNumber")));
+                    string sourceRoot = Path.GetFullPath(Path.Combine(jobDir, "source")) + Path.DirectorySeparatorChar;
+                    string sourceImagePath = Path.GetFullPath(Path.Combine(jobDir, "source", sourceName));
+                    if (!sourceImagePath.StartsWith(sourceRoot, StringComparison.OrdinalIgnoreCase) || !File.Exists(sourceImagePath))
+                        throw new FileNotFoundException("The source raster image for page " + GetInt(Get(pageSpec, "pageNumber")) + " was not found inside the Job.", sourceImagePath);
+
+                    double imageWidthPx = GetDouble(Get(pageSpec, "sourceWidthPx"));
+                    double imageHeightPx = GetDouble(Get(pageSpec, "sourceHeightPx"));
+                    if (imageWidthPx <= 0 || imageHeightPx <= 0)
+                        throw new InvalidDataException("Source image pixel dimensions are missing or invalid on page " + GetInt(Get(pageSpec, "pageNumber")));
+
+                    string projectImagesFolder = Path.Combine(projectFolder, "SourceImages");
+                    Directory.CreateDirectory(projectImagesFolder);
+                    string imageExtension = Path.GetExtension(sourceName);
+                    string projectImageName = "Page_" + GetInt(Get(pageSpec, "pageNumber")).ToString("0000", CultureInfo.InvariantCulture) + imageExtension;
+                    string projectImagePath = Path.Combine(projectImagesFolder, projectImageName);
+                    File.Copy(sourceImagePath, projectImagePath, false);
+
+                    PointD pageSize = page.Size;
+                    const double insetMm = 5.0;
+                    double availableWidth = pageSize.X - (2.0 * insetMm);
+                    double availableHeight = pageSize.Y - (2.0 * insetMm);
+                    if (availableWidth <= 0 || availableHeight <= 0)
+                        throw new InvalidOperationException("The selected EPLAN template returned an invalid page size for page images.");
+                    double imageRatio = imageWidthPx / imageHeightPx;
+                    double availableRatio = availableWidth / availableHeight;
+                    double targetWidth;
+                    double targetHeight;
+                    if (imageRatio >= availableRatio)
+                    {
+                        targetWidth = availableWidth;
+                        targetHeight = targetWidth / imageRatio;
+                    }
+                    else
+                    {
+                        targetHeight = availableHeight;
+                        targetWidth = targetHeight * imageRatio;
+                    }
+                    double left = (pageSize.X - targetWidth) / 2.0;
+                    double bottom = (pageSize.Y - targetHeight) / 2.0;
+                    Image sourceImage = new Image();
+                    sourceImage.Create(page, projectImagePath,
+                        new PointD(left, bottom),
+                        new PointD(left + targetWidth, bottom + targetHeight));
+                    sourceImagesCreated++;
+                }
 
                 List<object> symbols = AsList(Get(pageSpec, "symbols"));
                 foreach (object symbolObj in symbols)
@@ -235,7 +287,7 @@ internal static class ImageProjectWorkflow
                 { "ok", true }, { "stage", "build_complete" },
                 { "projectName", createdProject.ProjectName ?? projectName },
                 { "projectLinkPath", linkPath }, { "projectDatabasePath", databasePath },
-                { "pagesCreated", pagesCreated }, { "nativeSymbolsCreated", symbolsCreated },
+                { "pagesCreated", pagesCreated }, { "sourcePageImagesCreated", sourceImagesCreated }, { "nativeSymbolsCreated", symbolsCreated },
                 { "textObjectsCreated", textsCreated }, { "graphicalLineSegmentsCreated", graphicLinesCreated },
                 { "electricalConnectionsCreated", 0 }, { "electricalConnectionsNote", "No electrical connections were inferred or written in this version." },
                 { "saved", true }, { "message", "New EPLAN project created from the selected template and saved. Review the project in EPLAN before production use." }
@@ -248,6 +300,7 @@ internal static class ImageProjectWorkflow
             Dictionary<string, object> fail = Failure("build_failed", ex);
             fail["partialProjectMayExist"] = createdProject != null;
             fail["pagesCreatedBeforeFailure"] = pagesCreated;
+            fail["sourcePageImagesCreatedBeforeFailure"] = sourceImagesCreated;
             fail["nativeSymbolsCreatedBeforeFailure"] = symbolsCreated;
             fail["textObjectsCreatedBeforeFailure"] = textsCreated;
             fail["graphicalLineSegmentsCreatedBeforeFailure"] = graphicLinesCreated;
@@ -339,7 +392,25 @@ internal static class ImageProjectWorkflow
                     if (p == null || !ValidCoordinate(Get(p, "xMm")) || !ValidCoordinate(Get(p, "yMm"))) errors.Add("Invalid graphic line point on page " + number);
                 }
             }
-            if (pageSymbols.Count + pageTexts.Count + pageLines.Count == 0)
+            bool sourceImageOnly = IsTrue(Get(page, "sourceImageOnly"));
+            if (sourceImageOnly)
+            {
+                string sourceName = GetString(Get(page, "sourceFile"));
+                if (String.IsNullOrWhiteSpace(sourceName) || !String.Equals(sourceName, Path.GetFileName(sourceName), StringComparison.Ordinal))
+                    errors.Add("Page " + number + ": sourceImageOnly requires a safe sourceFile filename.");
+                else
+                {
+                    string sourceRoot = Path.GetFullPath(Path.Combine(jobDir, "source")) + Path.DirectorySeparatorChar;
+                    string sourcePath = Path.GetFullPath(Path.Combine(jobDir, "source", sourceName));
+                    if (!sourcePath.StartsWith(sourceRoot, StringComparison.OrdinalIgnoreCase) || !File.Exists(sourcePath))
+                        errors.Add("Page " + number + ": source image file was not found inside this Job.");
+                }
+                if (GetInt(Get(page, "sourceWidthPx")) <= 0 || GetInt(Get(page, "sourceHeightPx")) <= 0)
+                    errors.Add("Page " + number + ": source image pixel dimensions are required.");
+                if (pageSymbols.Count + pageTexts.Count + pageLines.Count != 0)
+                    errors.Add("Page " + number + ": sourceImageOnly cannot be mixed with vector objects.");
+            }
+            else if (pageSymbols.Count + pageTexts.Count + pageLines.Count == 0)
                 errors.Add("Page " + number + " has no analyzed drawing objects; an empty draft cannot be built as a schematic.");
         }
         return errors;
