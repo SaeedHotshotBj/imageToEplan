@@ -1104,6 +1104,34 @@ def test_symbol_pin_ui_accepts_embedded_catalog_and_shows_raw_diagnostics():
     assert "usedEmbeddedCatalog: !!nestedCatalog" in source
 
 
+
+def test_local_vision_panel_calls_job_analysis_and_renders_authenticated_previews():
+    from app.main import WEB_UI_PATH
+
+    html = WEB_UI_PATH.read_text(encoding="utf-8")
+    assert 'id="runLocalAnalysis"' in html
+    assert 'id="analysisPages"' in html
+    assert 'id="runOcr"' in html
+    assert "async function runLocalAnalysis()" in html
+    assert "'/v1/jobs/' + encodeURIComponent(activeJob.jobId) + '/analyze'" in html
+    assert "'/v1/jobs/' + encodeURIComponent(activeJob.jobId) + '/analysis'" in html
+    assert "analysis/previews/" in html
+    assert "URL.createObjectURL(blob)" in html
+    assert "No symbol or electrical connection" not in html
+
+
+def test_addin_build_result_exposes_masterdata_and_function_definition_preflight():
+    source = (ROOT / "AddIn" / "src" / "EplanImageProjectAddin.cs").read_text(encoding="utf-8")
+    build_start = source.index("public static bool BuildCurrentJob()")
+    build_end = source.index("private static SymbolLibraryLease OpenSymbolLibrary", build_start)
+    build = source[build_start:build_end]
+    assert 'success["projectMasterdataCompleted"]' not in build
+    assert '"projectMasterdataCompleted"' in build
+    assert '"functionDefinitionPreflightCount"' in build
+    assert 'fail["functionDefinitionPreflightCount"]' in build
+    assert "functionDefinitionPreflightCount++;" in build
+
+
 def _synthetic_electrical_image_bytes():
     import io
     from PIL import Image, ImageDraw
