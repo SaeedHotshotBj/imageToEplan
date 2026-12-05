@@ -191,7 +191,7 @@
   }
 
   async function restoreLatestJob() {
-    const latest = await api('/v1/jobs/latest');
+    const latest = await api('/v1/latest-job');
     if (!latest || latest.found !== true || !latest.jobId) return;
     activeJob = latest;
     currentModel = null;
