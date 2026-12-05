@@ -290,7 +290,7 @@ namespace Eplan2022Bridge
             if (req.Method == "GET" && req.Path == "/image-project/capabilities")
                 return RunImageProjectAction("", "EplanImageProjectCapabilities", "capabilities.json", false, 30);
             if (req.Method == "GET" && req.Path == "/image-project/symbol-pins")
-                return RunImageProjectAction("", "EplanImageProjectSymbolPins", "symbol-pins.json", false, 45);
+                return RunImageProjectAction("", "EplanImageProjectCapabilities", "capabilities.json", false, 45);
             if (req.Method == "POST" && req.Path == "/image-project/validate")
                 return RunImageProjectAction(req.Body, "EplanImageProjectValidate", "validation.json", true, 60);
             if (req.Method == "POST" && req.Path == "/image-project/build")
