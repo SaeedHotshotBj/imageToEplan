@@ -1102,3 +1102,154 @@ def test_symbol_pin_ui_accepts_embedded_catalog_and_shows_raw_diagnostics():
     assert "responseKeys:" in source
     assert "received: responseData" in source
     assert "usedEmbeddedCatalog: !!nestedCatalog" in source
+
+
+def _synthetic_electrical_image_bytes():
+    import io
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (1280, 960), "white")
+    draw = ImageDraw.Draw(image)
+    draw.line((100, 450, 1180, 450), fill="black", width=5)
+    draw.line((640, 140, 640, 820), fill="black", width=5)
+    draw.rectangle((300, 240, 460, 640), outline="black", width=5)
+    draw.text((70, 55), "2M3 U V W PE", fill="black")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_local_vision_extracts_geometric_candidates_without_claiming_symbols_or_connections(tmp_path):
+    from PIL import Image
+    from app.local_vision import analyze_image_file
+
+    source = tmp_path / "page_017.png"
+    source.write_bytes(_synthetic_electrical_image_bytes())
+    result = analyze_image_file(
+        source,
+        page_number=17,
+        preview_directory=tmp_path / "previews",
+        max_dimension=1200,
+        run_ocr=False,
+    )
+
+    assert result["pageNumber"] == 17
+    assert result["image"]["widthPx"] == 1280
+    assert result["image"]["heightPx"] == 960
+    assert result["preprocessing"]["adaptiveThreshold"] is True
+    assert result["preprocessing"]["deskew"]["applied"] is False
+    assert result["lineSegments"]
+    assert all(item["verified"] is False for item in result["lineSegments"])
+    assert result["symbolAnalysis"]["status"] == "not_configured"
+    assert result["symbolAnalysis"]["candidates"] == []
+    assert result["electricalConnections"] == []
+    assert result["review"]["verifiedObjectsCreated"] == 0
+    assert result["textAnalysis"]["status"] == "disabled"
+    assert (tmp_path / "previews" / "page_017_clean.png").is_file()
+    assert (tmp_path / "previews" / "page_017_overlay.png").is_file()
+
+
+def test_local_image_analysis_job_endpoint_saves_report_and_authenticated_previews(tmp_path, monkeypatch):
+    import json
+    from fastapi.testclient import TestClient
+    from app import main as api
+
+    workspace = tmp_path / "workspace"
+    config_path = tmp_path / "api_config.json"
+    config_path.write_text(json.dumps({
+        "api_token": "V" * 64,
+        "bridge_config_path": str(tmp_path / "bridge.config.json"),
+        "workspace_root": str(workspace),
+    }), encoding="utf-8")
+    monkeypatch.setattr(api, "CONFIG_PATH", config_path)
+    monkeypatch.setattr(api, "bridge_request", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("Local image analysis must not call EPLAN Bridge")))
+
+    client = TestClient(api.app)
+    headers = {"Authorization": "Bearer " + "V" * 64}
+    created = client.post(
+        "/v1/jobs",
+        headers=headers,
+        data={"project_name": "Local_Vision_Test"},
+        files=[("files", ("page_001.png", _synthetic_electrical_image_bytes(), "image/png"))],
+    )
+    assert created.status_code == 200, created.text
+    job_id = created.json()["jobId"]
+
+    analyzed = client.post(
+        f"/v1/jobs/{job_id}/analyze",
+        headers=headers,
+        json={"pages": [1], "maxDimension": 1200, "runOcr": False},
+    )
+    assert analyzed.status_code == 200, analyzed.text
+    summary = analyzed.json()
+    assert summary["ok"] is True
+    assert summary["stage"] == "local_image_analysis_complete"
+    assert summary["processing"] == "local-only"
+    assert summary["remoteRequests"] == 0
+    assert summary["modelJsonChanged"] is False
+    assert summary["pagesAnalyzed"] == 1
+    assert summary["verifiedSymbols"] == 0
+    assert summary["verifiedElectricalConnections"] == 0
+
+    report_response = client.get(f"/v1/jobs/{job_id}/analysis", headers=headers)
+    assert report_response.status_code == 200
+    report = report_response.json()
+    assert report["engineeringSafety"]["modelJsonChanged"] is False
+    assert report["pages"][0]["symbolAnalysis"]["status"] == "not_configured"
+    assert report["pages"][0]["electricalConnections"] == []
+
+    preview = client.get(
+        f"/v1/jobs/{job_id}/analysis/previews/page_001_overlay.png",
+        headers=headers,
+    )
+    assert preview.status_code == 200
+    assert preview.headers["content-type"].startswith("image/png")
+    assert preview.content.startswith(b"\x89PNG")
+
+    unauthenticated = client.get(f"/v1/jobs/{job_id}/analysis")
+    assert unauthenticated.status_code == 401
+    invalid_preview_name = client.get(
+        f"/v1/jobs/{job_id}/analysis/previews/../../job.json",
+        headers=headers,
+    )
+    assert invalid_preview_name.status_code in (400, 404)
+
+    metadata = client.get(f"/v1/jobs/{job_id}", headers=headers).json()
+    job_folder = workspace / "jobs" / job_id
+    assert metadata["localImageAnalysis"]["pagesAnalyzed"] == 1
+    assert (job_folder / "analysis" / "analysis.json").is_file()
+    assert not (job_folder / "model.json").exists()
+
+
+def test_local_image_analysis_rejects_invalid_page_selection_without_changing_job(tmp_path, monkeypatch):
+    import json
+    from fastapi.testclient import TestClient
+    from app import main as api
+
+    workspace = tmp_path / "workspace"
+    config_path = tmp_path / "api_config.json"
+    config_path.write_text(json.dumps({
+        "api_token": "W" * 64,
+        "bridge_config_path": str(tmp_path / "bridge.config.json"),
+        "workspace_root": str(workspace),
+    }), encoding="utf-8")
+    monkeypatch.setattr(api, "CONFIG_PATH", config_path)
+    client = TestClient(api.app)
+    headers = {"Authorization": "Bearer " + "W" * 64}
+    created = client.post(
+        "/v1/jobs",
+        headers=headers,
+        data={"project_name": "Local_Vision_Invalid_Page"},
+        files=[("files", ("page_001.png", _synthetic_electrical_image_bytes(), "image/png"))],
+    )
+    job_id = created.json()["jobId"]
+
+    response = client.post(
+        f"/v1/jobs/{job_id}/analyze",
+        headers=headers,
+        json={"pages": [17], "runOcr": False},
+    )
+    assert response.status_code == 422
+    metadata = client.get(f"/v1/jobs/{job_id}", headers=headers).json()
+    assert "localImageAnalysis" not in metadata
+    assert not (workspace / "jobs" / job_id / "analysis").exists()
