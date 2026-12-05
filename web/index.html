@@ -77,7 +77,7 @@
       <p class="muted">این مرحله روی همین کامپیوتر با OpenCV اجرا می‌شود: بهبود کنتراست، پیشنهاد اصلاح زاویه، استخراج قطعات خط، تقاطع‌های احتمالی و OCR اختیاری. هنوز سمبل برق یا اتصال الکتریکی را تأیید نمی‌کند.</p>
       <div class="analysis-options">
         <div><label for="analysisPages">شماره صفحه‌ها (اختیاری)</label><input id="analysisPages" type="text" placeholder="خالی = همه صفحات؛ نمونه: 17 یا 1,17,18"></div>
-        <div><label><input id="runOcr" type="checkbox" checked style="width:auto;margin-left:6px"> اجرای OCR محلی (در صورت نصب Tesseract)</label></div>
+        <div><label><input id="runOcr" type="checkbox" style="width:auto;margin-left:6px"> اجرای OCR محلی (در صورت نصب Tesseract)</label></div>
       </div>
       <div class="actions"><button id="runLocalAnalysis" class="btn primary" disabled>پردازش تصویرهای Job</button></div>
       <div id="analysisInfo" class="muted">پس از ساخت Job می‌توانی ابتدا فقط صفحهٔ ۱۷ را تحلیل کنی.</div>
@@ -316,6 +316,9 @@
       const failed = pageReports.filter(item => item && item.status === 'failed');
       $('analysisInfo').textContent += ' · خطا: ' + failed.map(item => 'صفحه ' + item.pageNumber + ': ' + (item.error || 'نامشخص')).join(' | ');
     }
+    const ocrUnavailable = completedPages.some(page => page.textAnalysis && ['engine_missing', 'package_missing', 'failed'].includes(page.textAnalysis.status));
+    if (ocrUnavailable && $('runOcr').checked) $('analysisInfo').textContent += ' · OCR آماده نیست؛ نصب محلی Tesseract و زبان eng لازم است. تحلیل هندسی انجام شده است.';
+    if (!completedPages.length) $('analysisPreviews').textContent = 'برای این Job پیش‌نمایش موفقی تولید نشد؛ گزارش جزئیات را از API بررسی کن.';
     if (!completedPages.length) $('analysisPreviews').textContent = 'برای این Job پیش‌نمایش موفقی تولید نشد؛ گزارش جزئیات را از API بررسی کن.';
     if (pageReports.length > 6) $('analysisInfo').textContent += ' · پیش‌نمایش فقط ۶ صفحهٔ اول نمایش داده شده است؛ گزارش کامل همه صفحات ذخیره شده است.';
   }
