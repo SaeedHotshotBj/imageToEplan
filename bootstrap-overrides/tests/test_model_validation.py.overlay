@@ -1033,3 +1033,14 @@ def test_startup_requires_embedded_pin_catalog_without_second_eplan_action():
     assert "$pinCatalogMode = [string]$caps.symbolPinCatalogMode" in source
     assert "embedded symbol-pin diagnostics are not advertised" in source
     assert "no second EPLAN action registration is required" in source
+
+
+
+def test_symbol_pin_ui_accepts_embedded_catalog_and_shows_raw_diagnostics():
+    source = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    assert "const responseData = await api('/v1/eplan/symbol-pins');" in source
+    assert "responseData.symbolPinCatalog" in source
+    assert "const result = nestedCatalog || responseData;" in source
+    assert "responseKeys:" in source
+    assert "received: responseData" in source
+    assert "usedEmbeddedCatalog: !!nestedCatalog" in source
