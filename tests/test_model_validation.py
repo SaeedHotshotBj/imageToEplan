@@ -411,6 +411,18 @@ def test_control_panel_supports_windows_folder_selection_and_natural_order():
     assert 'id="clearFiles"' in html
 
 
+def test_symbol_pin_ui_exposes_raw_api_response_when_verification_fails():
+    from app.main import WEB_UI_PATH
+
+    html = WEB_UI_PATH.read_text(encoding="utf-8")
+    assert "responseIsObject:" in html
+    assert "checks.stage" in html
+    assert "checks.readOnly" in html
+    assert "received: result" in html
+    assert "جزئیات پاسخ دریافتی" in html
+    assert "گزارش نقاط اتصال سمبل از EPLAN تأیید نشد." in html
+
+
 def test_malformed_page_arrays_are_reported_as_validation_errors():
     model = base_model()
     model["pages"][0]["symbols"] = 7
