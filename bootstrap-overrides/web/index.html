@@ -200,8 +200,19 @@
     $('readSymbolPins').disabled = true;
     try {
       const result = await api('/v1/eplan/symbol-pins');
-      if (result.ok !== true || result.stage !== 'read_only_symbol_pin_catalog' || result.readOnly !== true) {
-        throw new Error('گزارش نقاط اتصال سمبل از EPLAN تأیید نشد.');
+      const checks = {
+        responseIsObject: !!result && typeof result === 'object' && !Array.isArray(result),
+        ok: !!result && result.ok === true,
+        stage: !!result && result.stage === 'read_only_symbol_pin_catalog',
+        readOnly: !!result && result.readOnly === true
+      };
+      if (!checks.responseIsObject || !checks.ok || !checks.stage || !checks.readOnly) {
+        const diagnostic = {
+          message: 'EPLAN pin catalog response failed UI verification. The original API response is included below; do not share API or Bridge tokens.',
+          checks: checks,
+          received: result
+        };
+        throw new Error('گزارش نقاط اتصال سمبل از EPLAN تأیید نشد. جزئیات پاسخ دریافتی:\\n' + JSON.stringify(diagnostic, null, 2));
       }
       symbolPinCatalog = result;
       show(result);
