@@ -319,7 +319,6 @@
     const ocrUnavailable = completedPages.some(page => page.textAnalysis && ['engine_missing', 'package_missing', 'failed'].includes(page.textAnalysis.status));
     if (ocrUnavailable && $('runOcr').checked) $('analysisInfo').textContent += ' · OCR آماده نیست؛ نصب محلی Tesseract و زبان eng لازم است. تحلیل هندسی انجام شده است.';
     if (!completedPages.length) $('analysisPreviews').textContent = 'برای این Job پیش‌نمایش موفقی تولید نشد؛ گزارش جزئیات را از API بررسی کن.';
-    if (!completedPages.length) $('analysisPreviews').textContent = 'برای این Job پیش‌نمایش موفقی تولید نشد؛ گزارش جزئیات را از API بررسی کن.';
     if (pageReports.length > 6) $('analysisInfo').textContent += ' · پیش‌نمایش فقط ۶ صفحهٔ اول نمایش داده شده است؛ گزارش کامل همه صفحات ذخیره شده است.';
   }
 
@@ -366,7 +365,7 @@
     const metadata = await api('/v1/jobs/' + encodeURIComponent(result.jobId));
     activeJob = metadata; currentModel = null; isValidated = false;
     $('jobInfo').textContent = 'Job: ' + result.jobId + ' · تعداد تصاویر: ' + result.imageCount + ' · وضعیت: ' + result.status;
-    $('draftModel').disabled = false; $('downloadBundle').disabled = false; $('validateJob').disabled = true; $('buildProject').disabled = true;
+    $('draftModel').disabled = false; $('runLocalAnalysis').disabled = false; $('downloadBundle').disabled = false; $('validateJob').disabled = true; $('buildProject').disabled = true;
     $('uploadModel').disabled = false; $('copyPrompt').disabled = false;
     $('buildReferenceProject').disabled = templates.length === 0;
     show(result);
