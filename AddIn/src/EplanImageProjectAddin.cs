@@ -416,7 +416,8 @@ internal static class ImageProjectWorkflow
                     }
                     requestedNativeConnections++;
                     expectedConnectionEdges.Add(new Dictionary<string, object> {
-                        { "id", connectionId }, { "fromFunction", fromFunction }, { "toFunction", toFunction }
+                        { "id", connectionId }, { "fromFunction", fromFunction }, { "fromPinIndex", fromPinIndex },
+                        { "toFunction", toFunction }, { "toPinIndex", toPinIndex }
                     });
                 }
             }
@@ -428,8 +429,10 @@ internal static class ImageProjectWorkflow
                 {
                     Function fromFunction = (Function)edge["fromFunction"];
                     Function toFunction = (Function)edge["toFunction"];
-                    if (!HasNativeConnection(fromFunction, toFunction))
-                        throw new InvalidOperationException("EPLAN did not generate the expected native electrical connection: " + GetString(edge["id"]));
+                    int fromPinIndex = (int)edge["fromPinIndex"];
+                    int toPinIndex = (int)edge["toPinIndex"];
+                    if (!HasNativeConnection(fromFunction, fromPinIndex, toFunction, toPinIndex))
+                        throw new InvalidOperationException("EPLAN did not generate the expected native electrical connection on the reviewed graphical pins: " + GetString(edge["id"]));
                     nativeConnectionsVerified++;
                 }
                 if (nativeConnectionsVerified != requestedNativeConnections)
@@ -495,7 +498,7 @@ internal static class ImageProjectWorkflow
         return new PointD(insertion.X + relative.X, insertion.Y + relative.Y);
     }
 
-    private static bool HasNativeConnection(Function source, Function target)
+    private static bool HasNativeConnection(Function source, int sourcePinIndex, Function target, int targetPinIndex)
     {
         if (source == null || target == null) return false;
         Connection[] connections = source.Connections;
@@ -505,10 +508,15 @@ internal static class ImageProjectWorkflow
             if (connection == null) continue;
             SymbolReference start = connection.StartSymbolReference;
             SymbolReference end = connection.EndSymbolReference;
-            if ((start != null && end != null) &&
-                ((start.Equals(source) && end.Equals(target)) ||
-                 (start.Equals(target) && end.Equals(source))))
-                return true;
+            PinBase startPoint = connection.StartSymbolConnPoint;
+            PinBase endPoint = connection.EndSymbolConnPoint;
+            if (start == null || end == null || startPoint == null || endPoint == null) continue;
+
+            bool forward = start.Equals(source) && end.Equals(target) &&
+                           startPoint.Index == sourcePinIndex && endPoint.Index == targetPinIndex;
+            bool reverse = start.Equals(target) && end.Equals(source) &&
+                           startPoint.Index == targetPinIndex && endPoint.Index == sourcePinIndex;
+            if (forward || reverse) return true;
         }
         return false;
     }
@@ -642,7 +650,6 @@ internal static class ImageProjectWorkflow
                     previous = current;
                 }
             }
-            List<object> pageSymbols = AsList(Get(page, "symbols"));
             List<object> pageTexts = AsList(Get(page, "texts"));
             List<object> pageLines = AsList(Get(page, "graphicsLines"));
             foreach (object lineObj in pageLines)
