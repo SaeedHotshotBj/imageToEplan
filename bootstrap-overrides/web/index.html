@@ -26,7 +26,7 @@
     <div id="connectionStatus" class="status">در انتظار اتصال</div>
   </header>
 
-  <div class="notice"><strong>دو خروجی متفاوت:</strong> «ساخت ELK مرجع از تصاویر» عکس اصلی هر صفحه را داخل یک صفحهٔ واقعی EPLAN قرار می‌دهد تا فوراً فایل ELK/EDB داشته باشی؛ این خروجی هنوز سمبل‌های برداری و سیم‌کشی الکتریکی قابل‌ویرایش نیست. بازسازی برداری و اتصالات واقعی مرحلهٔ جداگانه است و چیزی حدس زده نمی‌شود.</div>
+  <div class="notice"><strong>دو نوع خروجی:</strong> «ELK مرجع» فقط عکس صفحه را نگه می‌دارد. «پروژهٔ برداری» سمبل‌ها و متن‌های واقعی EPLAN را می‌سازد و مسیرهای اتصال را با DynamicConnectionLine و تولید اتصال EPLAN ایجاد می‌کند؛ فقط وقتی مدل مهندسی، شمارهٔ پایه‌ها و مسیرها صریحاً تأیید شده باشند. این برنامه به‌تنهایی از روی پیکسل‌ها سمبل و سیم را تشخیص نمی‌دهد و هیچ اتصال حدسی را نمی‌سازد.</div>
 
   <section class="card" style="margin-bottom:16px">
     <h2 class="step"><span class="num">⚙</span> اتصال به سرویس محلی</h2>
@@ -35,6 +35,8 @@
       <div class="fit" style="align-self:end"><button id="connectBtn" class="btn primary">اتصال و دریافت Templateها</button></div>
     </div>
     <div id="templateInfo" class="muted">EPLAN و Bridge باید روی همین کامپیوتر فعال باشند. توکن فقط در حافظهٔ همین صفحه نگهداری می‌شود.</div>
+    <div class="actions"><button id="readSymbolPins" class="btn ghost" disabled>خواندن نقاط اتصال سمبل IEC_symbol / M3 از EPLAN</button></div>
+    <p class="muted">این گزارش فقط‌خواندنی است. index نقاط اتصال گرافیکی نماد را از کتابخانهٔ نصب‌شده می‌خواند و به‌تنهایی شمارهٔ ترمینال یا نگاشت منطقی پایه را تعیین نمی‌کند.</p>
   </section>
 
   <div class="grid">
@@ -97,6 +99,7 @@
   let currentModel = null;
   let isValidated = false;
   let templates = [];
+  let symbolPinCatalog = null;
   let previewUrls = [];
   const apiBase = window.location.origin;
   const naturalCompare = new Intl.Collator(undefined, {numeric:true, sensitivity:'base'}).compare;
@@ -181,13 +184,30 @@
       const option = document.createElement('option'); option.value = item.path; option.textContent = item.name + ' — ' + item.path; $('templateSelect').appendChild(option);
     }
     $('templateSelect').disabled = templates.length === 0;
-    $('templateInfo').textContent = 'اتصال موفق؛ EPLAN ' + (caps.eplanVersion || '2022') + '، API ' + (caps.apiGeneration || '2.9') + '، تعداد Templateهای پیدا‌شده: ' + templates.length + '. اتصال الکتریکی native در Writer فعلی غیرفعال است.';
+    $('templateInfo').textContent = 'اتصال موفق؛ EPLAN ' + (caps.eplanVersion || '2022') + '، API ' + (caps.apiGeneration || '2.9') + '، تعداد Templateهای پیدا‌شده: ' + templates.length + '، پشتیبانی Writer از اتصال native: ' + (caps.electricalConnections === true ? 'فعال؛ فقط با مدل تأییدشده' : 'غیرفعال') + '.';
+    $('readSymbolPins').disabled = false;
+    symbolPinCatalog = null;
     const preferredTemplate = templates.find(item => /[\\/]GB_tpl001\.ept$/i.test(item.path || ""));
     if (preferredTemplate) $('templateSelect').value = preferredTemplate.path;
     $('createJob').disabled = selectedFiles.length === 0;
     setStatus('EPLAN متصل است','ok');
     show(caps);
     await restoreLatestJob();
+  }
+
+  async function readSymbolPins() {
+    if (!token) throw new Error('ابتدا اتصال EPLAN را برقرار کن.');
+    $('readSymbolPins').disabled = true;
+    try {
+      const result = await api('/v1/eplan/symbol-pins');
+      if (result.ok !== true || result.stage !== 'read_only_symbol_pin_catalog' || result.readOnly !== true) {
+        throw new Error('گزارش نقاط اتصال سمبل از EPLAN تأیید نشد.');
+      }
+      symbolPinCatalog = result;
+      show(result);
+    } finally {
+      $('readSymbolPins').disabled = false;
+    }
   }
 
   async function restoreLatestJob() {
@@ -285,7 +305,7 @@
       const success = result.ok === true && result.stage === 'build_complete'
         && typeof result.projectLinkPath === 'string' && result.projectLinkPath.toLowerCase().endsWith('.elk')
         && typeof result.projectDatabasePath === 'string' && result.projectDatabasePath.toLowerCase().endsWith('.edb');
-      if (success) $('jobInfo').textContent = 'پروژه ساخته شد؛ وجود فایل و دیتابیس روی سیستم نیز توسط API بررسی شده است: ' + result.projectLinkPath + ' · ' + result.projectDatabasePath;
+      if (success) $('jobInfo').textContent = 'پروژهٔ برداری ساخته شد؛ سمبل‌های native: ' + (result.nativeSymbolsCreated || 0) + ' · متن‌ها: ' + (result.textObjectsCreated || 0) + ' · اتصال‌های native تأییدشده: ' + (result.electricalConnectionsCreated || 0) + ' · فایل: ' + result.projectLinkPath;
       else $('jobInfo').textContent = 'ساخت پروژه تأیید نشد. نتیجه را بررسی کن؛ این Job را دوباره اجرا نکن.';
       show(result);
     } finally { $('buildProject').disabled = true; }
@@ -298,13 +318,42 @@
   }
   function copyPrompt() {
     if (!activeJob) throw new Error('Job فعالی وجود ندارد.');
-    const names = activeJob.images.map(x => x.originalName).join('\n');
-    const prompt = `این تصاویر، صفحات یک نقشه برق برای بازسازی در EPLAN Electric P8 2022 هستند. لطفاً همه تصاویر پیوست‌شده را صفحه‌به‌صفحه تحلیل کن و فقط مدل مهندسی JSON مطابق schemaVersion=1.0 تولید کن.\n\nنام پروژه: ${$('projectName').value.trim()}\nTemplate دقیق EPLAN: ${$('templateSelect').value}\nفایل‌های منبع (به همین ترتیب):\n${names}\n\nقواعد اجباری:\n1) متن، تگ، شماره ترمینال و نام سمبل را حدس نزن؛ موارد ناخوانا را در reviewNote توضیح بده و verified=false بگذار.\n2) فقط سمبل‌هایی را انتخاب کن که library/symbol/variant آن‌ها در EPLAN 2022 قابل‌تطبیق است.\n3) مختصات xMm/yMm باید نسبت به مبدأ صفحه EPLAN و بر حسب mm باشد؛ مقیاس را حدس نزن.\n4) confidence به‌تنهایی مجوز verified=true نیست؛ تأیید انسانی لازم است.\n5) connections را خالی بگذار؛ نسخهٔ فعلی Writer هنوز اتصال الکتریکی native را نمی‌سازد. خطوط گرافیکی را با اتصالات الکتریکی اشتباه نگیر.\n6) خروجی باید یک JSON کامل با project و pages باشد، نه توضیح متنی.\n7) هیچ مورد نامطمئنی را verified=true نکن.\n\nنمونهٔ ساختار: {"schemaVersion":"1.0","project":{"name":"...","templatePath":"..."},"pages":[{"pageNumber":1,"documentType":"Circuit","sourceFile":"page_001.jpg","symbols":[],"texts":[],"graphicsLines":[],"connections":[]}]}`;
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(prompt).then(()=>show('دستور تحلیل کپی شد. تصاویر را نیز در گفتگوی ChatGPT ضمیمه کن.')).catch(()=>show(prompt)); else show(prompt);
+    const names = activeJob.images.map(x => x.originalName).join('\\n');
+    const pinCatalogText = symbolPinCatalog
+      ? JSON.stringify(symbolPinCatalog, null, 2)
+      : 'PIN CATALOG NOT READ. Do not invent pinIndex values; leave connections empty when the exact symbol graphical pin mapping is not known.';
+    const prompt = `این تصاویر، صفحات یک نقشه برق برای بازسازی مهندسی در EPLAN Electric P8 2022 / API 2.9 هستند. همه تصاویر پیوست‌شده را صفحه‌به‌صفحه تحلیل کن و فقط مدل JSON کامل مطابق schemaVersion=1.0 تولید کن. هدف خروجی، عناصر native قابل‌ویرایش EPLAN است، نه جای‌گذاری عکس به‌عنوان نقشه.
+
+نام پروژه: ${$('projectName').value.trim()}
+Template دقیق EPLAN: ${$('templateSelect').value}
+فایل‌های منبع (به همین ترتیب):
+${names}
+
+دادهٔ واقعی نقاط اتصال سمبل از EPLAN:
+${pinCatalogText}
+
+قواعد اجباری:
+1) هر صفحه را مستقل تحلیل کن. جهت تصویر، مبدأ صفحه، مقیاس و کادر را از خود صفحه تعیین کن؛ چرخش 90/180/270 درجه را فقط با شواهد تصویری و علامت کادر تشخیص بده. موارد مبهم را حدس نزن.
+2) برای هر سمبل، library، symbol و variant واقعی EPLAN را انتخاب کن. وجود سمبل و Variant را در EPLAN 2022 تطبیق بده. هر سمبل باید id یکتای صفحه‌ای، deviceTag، مختصات xMm/yMm و rotationDeg (فقط 0/90/180/270) داشته باشد.
+3) متن، تگ، شمارهٔ ترمینال، designation پایه و شماره سیم را دقیق رونویسی کن. اگر قابل خواندن نیست، آن را به‌عنوان مورد بررسی با verified=false گزارش بده؛ آن را به متن نهاییِ تأییدشده تبدیل نکن.
+4) برای هر پایه، اندیس گرافیکی صحیح را از نسخهٔ همان سمبل در EPLAN تعیین کن. pinIndex در JSON اندیس صفرمبنای Function.GraphicalConnectionPoints است، نه الزاماً شمارهٔ چاپ‌شدهٔ ترمینال. فایل Symbol Pin Catalog فقط نقاط گرافیکی را نشان می‌دهد و به‌تنهایی نام/شمارهٔ منطقی پایه را ثابت نمی‌کند.
+5) اتصالات الکتریکی را فقط در صورتی بساز که هر دو سمبل، پایهٔ مبدأ و مقصد و مسیر سیم از روی نقشه بدون ابهام قابل ردیابی باشند. ساختار اتصال:
+   {"id":"wire-001","from":{"symbolId":"symbol-a","pinIndex":0},"to":{"symbolId":"symbol-b","pinIndex":1},"waypoints":[{"xMm":100.0,"yMm":80.0}],"confidence":0.97,"verified":true}
+   waypoints نقاط میانی مسیر بر حسب mm نسبت به مبدأ صفحه هستند؛ نقطهٔ شروع و پایان را Writer از مختصات پایه‌های واقعی EPLAN می‌گیرد. راه‌های شاخه‌دار را به اتصال‌های جداگانه با endpointهای واضح تقسیم کن.
+6) اگر نگاشت شماره پایه یا مسیر مبهم است، connections را خالی بگذار و reviewNote بنویس. verified=true را صرفاً بر اساس confidence تنظیم نکن؛ باید شاهد تصویری واضح و تطبیق واقعی سمبل/پایه وجود داشته باشد.
+7) graphicsLines فقط برای عناصر گرافیکی غیرالکتریکی مثل کادر و خط راهنماست. هر سیم الکتریکی باید در connections باشد؛ خط گرافیکی جایگزین اتصال نیست.
+8) از sourceImageOnly استفاده نکن؛ هدف پروژهٔ برداری است. می‌توان sourceFile را برای ردگیری تصویر اصلی حفظ کرد، ولی پروژه باید با symbols/texts/graphicsLines/connections واقعی بازسازی شود.
+9) سیم‌های بین صفحات، قطع‌کننده‌ها، cross-referenceها، ترمینال‌استریپ‌ها، PLC I/O، کابل‌ها و اطلاعات قطعات را فقط زمانی مدل کن که schema و نوع سمبل/Function واقعی پشتیبانی شده باشد. چیزی را به‌جای اتصال واقعی یا قطعهٔ واقعی جعل نکن.
+10) مختصات xMm/yMm بر حسب میلی‌متر نسبت به مبدأ صفحه EPLAN باشند؛ مقیاس را حدس نزن. خروجی باید یک JSON کامل باشد، نه توضیح متنی. تمام 46 صفحه و شماره‌گذاری اصلی را حفظ کن.
+
+ساختار کلی:
+{"schemaVersion":"1.0","project":{"name":"...","templatePath":"..."},"pages":[{"pageNumber":1,"documentType":"Circuit","description":"...","sourceFile":"page_001.jpg","symbols":[],"texts":[],"graphicsLines":[],"connections":[]}]}`;
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(prompt).then(()=>show('دستور تحلیل مهندسی کپی شد. تصاویر باید همراه همین دستور در گفتگوی ChatGPT ضمیمه شوند.')).catch(()=>show(prompt)); else show(prompt);
   }
   async function handle(fn) { try { await fn(); } catch (error) { show('خطا: ' + (error && error.message ? error.message : String(error))); if (/401|403|token/i.test(String(error))) setStatus('توکن یا دسترسی نامعتبر','err'); } }
 
   $('connectBtn').onclick = () => handle(connect);
+  $('readSymbolPins').onclick = () => handle(readSymbolPins);
   $('startCamera').onclick = () => handle(startCamera);
   $('stopCamera').onclick = stopCamera;
   $('capture').onclick = () => handle(async () => {
