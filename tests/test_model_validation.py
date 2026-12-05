@@ -1208,6 +1208,10 @@ def test_local_vision_extracts_geometric_candidates_without_claiming_symbols_or_
     assert result["image"]["heightPx"] == 960
     assert result["preprocessing"]["adaptiveThreshold"] is True
     assert result["preprocessing"]["deskew"]["applied"] is False
+    geometry_roi = result["preprocessing"]["geometryAnalysisRegionPx"]
+    assert geometry_roi["coordinateFrame"] == "original-image-pixels"
+    assert 0 < geometry_roi["left"] < geometry_roi["right"] < result["image"]["widthPx"]
+    assert 0 < geometry_roi["top"] < geometry_roi["bottom"] < result["image"]["heightPx"]
     assert result["lineSegments"]
     assert all(item["verified"] is False for item in result["lineSegments"])
     assert result["symbolAnalysis"]["status"] == "not_configured"
