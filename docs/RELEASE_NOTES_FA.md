@@ -22,7 +22,7 @@
 
 ## آزمون‌های قابل اجرا در این محیط
 
-- `python -m pytest -q`: ۴۳ تست موفق، ۲ هشدار (آخرین CI اجراشده).
+- `python -m pytest -q`: ۴۹ تست موفق، ۲ هشدار (GitHub Actions، اجرای 2026-12-05).
 - مرحلهٔ Parser رسمی PowerShell در GitHub Actions: موفق.
 - استخراج و بررسی نحوی JavaScript پنل وب با `node --check`: موفق.
 - فایل مدل JSON با Draft 2020-12 و تست‌های اتصال native: موفق.
