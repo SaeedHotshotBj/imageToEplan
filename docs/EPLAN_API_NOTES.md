@@ -23,6 +23,8 @@ References:
 - `ProjectManager.Paths`: https://eplan.help/en-us/infoportal/content/api/2.9/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.ProjectManager~Paths.html
 - `Page.Create`: https://eplan.help/en-us/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.Page~Create.html
 - `Function.Create(Page, SymbolVariant)`: https://www.eplan.help/en-US/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.Function~Create%28Page%2CSymbolVariant%29.html
+- `Masterdata.SystemEntries`: https://www.eplan.help/en-us/Infoportal/Content/api/2022/Eplan.EplApi.HEServicesu~Eplan.EplApi.HEServices.Masterdata~SystemEntries.html
+- `Masterdata.AddToProjectEx(Project, StringCollection)`: https://www.eplan.help/en-US/infoportal/content/api/2027/Eplan.EplApi.HEServicesu~Eplan.EplApi.HEServices.Masterdata~AddToProjectEx%28Project%2CStringCollection%29.html (method documentation; check the locally installed API 2.9 assembly at compile time)
 - `CommandLineInterpreter.Execute(string)`: https://eplan.help/en-us/Infoportal/Content/api/2.9/Eplan.EplApi.AFu~Eplan.EplApi.ApplicationFramework.CommandLineInterpreter~Execute%28String%29.html
 - `DynamicConnectionLine`: https://www.eplan.help/en-us/infoportal/content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.DynamicConnectionLine.html
 - `DynamicConnectionLine.Create(Page)`: https://www.eplan.help/en-us/Infoportal/Content/api/2022/Eplan.EplApi.DataModelu~Eplan.EplApi.DataModel.DynamicConnectionLine~Create%28Page%29.html
@@ -50,8 +52,14 @@ The API Add-in has not been compiled against the user's EPLAN installation in th
 
 A template can create a valid EPLAN project without storing every symbol library that the model needs. Do not assume that a library readable in the currently active source project is automatically available in the newly created output project.
 
-For API 2.9 / EPLAN 2022, the writer first tries `SymbolLibrary(Project, libraryName)` for a library stored in the target project. If that lookup fails, it opens a parameterless `SymbolLibrary` and calls `Initialize(libraryName)` to access the EPLAN system master-data pool. A lease keeps the library alive while symbol variants and Functions are created; it calls `Close()` only when the system-pool initialization indicates that the caller owns the open/close lifecycle.
+For API 2.9 / EPLAN 2022, persistent Function creation must use a symbol library stored in the **target output project**. A system-pool `SymbolLibrary.Initialize(libraryName)` is useful for read-only/transient inspection, but it is not used as the backing library for permanent placements in a newly created project.
 
-This distinction is important because `Initialize(Project, String)` opens a project library, while `Initialize(String)` opens a library from the system master-data pool. The Add-in code now follows both paths and reports both lookup failures rather than silently assuming the template contains the library.
+The build path now:
+1. Tries `SymbolLibrary(project, libraryName)`.
+2. If the template does not contain the library, reads `Masterdata.SystemEntries` and finds the matching `.slk` file.
+3. Calls `Masterdata.AddToProjectEx(project, StringCollection)` to copy that system master-data library into the newly created output project.
+4. Reopens it through `SymbolLibrary(project, libraryName)`, then initializes the requested symbol variant and calls `Function.Create(Page, SymbolVariant)`.
 
-The automated source-contract tests cover the fallback path. They do not replace compilation against the installed EPLAN 2022 assemblies or a runtime test on the target workstation.
+This keeps the source/reference project untouched: only the newly created output project receives the missing symbol library. The Add-in reports the original project-library lookup error, missing system-entry, import errors, or project-library reopen errors separately.
+
+The official EPLAN API documents `SystemEntries` as the filenames in the system master-data pool and documents `AddToProjectEx` as the method for storing system master data in a project. The installed EPLAN 2022 assemblies still need to compile and exercise this path on the target workstation; source-contract tests cannot prove the EPLAN runtime behavior.
