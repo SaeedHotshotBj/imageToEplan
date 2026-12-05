@@ -287,6 +287,41 @@ def analyze_image_file(
         if len(region_items) >= MAX_REGION_CANDIDATES:
             break
 
+    # Propose circular outlines as geometry only. This often helps locate motor-like
+    # symbols, but a circle is not enough to identify an IEC symbol or device tag.
+    circle_blurred = cv2.GaussianBlur(enhanced, (5, 5), 1.2)
+    circle_roi = circle_blurred[roi_top:roi_bottom, roi_left:roi_right]
+    minimum_radius = max(6, int(minimum_side * 0.012))
+    maximum_radius = max(minimum_radius + 2, int(minimum_side * 0.06))
+    raw_circles = cv2.HoughCircles(
+        circle_roi, cv2.HOUGH_GRADIENT,
+        dp=1.2,
+        minDist=max(28, int(minimum_side * 0.065)),
+        param1=110,
+        param2=34,
+        minRadius=minimum_radius,
+        maxRadius=maximum_radius,
+    )
+    circle_items: list[dict[str, Any]] = []
+    if raw_circles is not None:
+        ordered_circles = sorted(raw_circles[0], key=lambda circle: float(circle[2]), reverse=True)
+        for circle in ordered_circles[:80]:
+            center_x = int(round(float(circle[0]) + roi_left))
+            center_y = int(round(float(circle[1]) + roi_top))
+            radius = float(circle[2])
+            circle_items.append({
+                "centerXPx": round(center_x / scale, 2),
+                "centerYPx": round(center_y / scale, 2),
+                "radiusPx": round(radius / scale, 2),
+                "xPx": round((center_x - radius) / scale, 2),
+                "yPx": round((center_y - radius) / scale, 2),
+                "widthPx": round((2.0 * radius) / scale, 2),
+                "heightPx": round((2.0 * radius) / scale, 2),
+                "classification": "circular_outline_candidate",
+                "verified": False,
+                "message": "A circular outline is a geometric clue only; it is not a verified motor or IEC symbol.",
+            })
+
     deskew_angles = [item[5] for item in horizontal if item[4] >= min_line_length * 1.5]
     deskew_angle = float(np.median(deskew_angles)) if deskew_angles else 0.0
     deskew_confidence = "medium" if len(deskew_angles) >= 8 else "low"
@@ -305,6 +340,14 @@ def analyze_image_file(
         cv2.line(overlay, (x1, y1), (x2, y2), (255, 110, 30), 1, cv2.LINE_AA)
     for x, y in intersections[:250]:
         cv2.circle(overlay, (x, y), 5, (0, 165, 255), 2, cv2.LINE_AA)
+    for candidate in circle_items[:80]:
+        center = (
+            int(round(candidate["centerXPx"] * scale)),
+            int(round(candidate["centerYPx"] * scale)),
+        )
+        radius = int(round(candidate["radiusPx"] * scale))
+        cv2.circle(overlay, center, radius, (40, 220, 80), 2, cv2.LINE_AA)
+        cv2.circle(overlay, center, 2, (40, 220, 80), -1, cv2.LINE_AA)
     for item in region_items[:100]:
         x = int(round(item["xPx"] * scale))
         y = int(round(item["yPx"] * scale))
@@ -354,6 +397,12 @@ def analyze_image_file(
         "lineSegments": line_items,
         "junctionCandidates": junction_items,
         "regionCandidates": region_items,
+        "shapeAnalysis": {
+            "status": "geometric_candidates",
+            "circleCandidateCount": len(circle_items),
+            "circleCandidates": circle_items,
+            "message": "Circular geometry is reported without semantic symbol recognition; candidates are never treated as verified IEC symbols.",
+        },
         "textAnalysis": text_report,
         "symbolAnalysis": {
             "status": "not_configured",
