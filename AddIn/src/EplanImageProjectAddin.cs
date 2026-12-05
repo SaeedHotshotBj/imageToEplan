@@ -370,7 +370,7 @@ internal static class ImageProjectWorkflow
                             throw new InvalidDataException("Empty logical pin designation for symbol " + GetString(Get(symbolSpec, "deviceTag")));
                         // EPLAN's FUNC_CONNECTIONDESIGNATION property list is one-based,
                         // while the model's Function.Pins index is zero-based.
-                        function.Properties.FUNC_CONNECTIONDESIGNATION[logicalPin.Index + 1] = designation;
+                        function.Properties.FUNC_CONNECTIONDESIGNATION[logicalPinIndex + 1] = designation;
                         pinDesignationsCreated++;
                     }
                     string visibleName = GetString(Get(symbolSpec, "visibleName"));
