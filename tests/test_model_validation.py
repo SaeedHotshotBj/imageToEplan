@@ -1114,6 +1114,9 @@ def test_local_vision_panel_calls_job_analysis_and_renders_authenticated_preview
     assert 'id="runLocalAnalysis"' in html
     assert 'id="analysisPages"' in html
     assert 'id="runOcr"' in html
+    assert 'id="orientationOverrides"' in html
+    assert "orientationOverrides[String(pageNumber)] = rotation" in html
+    assert "orientationCorrectionsApplied" in html
     assert "async function runLocalAnalysis()" in html
     assert "'/v1/jobs/' + encodeURIComponent(activeJob.jobId) + '/analyze'" in html
     assert "'/v1/jobs/' + encodeURIComponent(activeJob.jobId) + '/analysis'" in html
@@ -1370,11 +1373,16 @@ def test_local_image_analysis_job_endpoint_saves_report_and_authenticated_previe
     )
     assert created.status_code == 200, created.text
     job_id = created.json()["jobId"]
+    job_folder = workspace / "jobs" / job_id
+    job_metadata_before = json.loads((job_folder / "job.json").read_text(encoding="utf-8"))
+    source_file = job_folder / "source" / job_metadata_before["images"][0]["storedName"]
+    import hashlib
+    source_hash_before = hashlib.sha256(source_file.read_bytes()).hexdigest()
 
     analyzed = client.post(
         f"/v1/jobs/{job_id}/analyze",
         headers=headers,
-        json={"pages": [1], "maxDimension": 1200, "runOcr": False},
+        json={"pages": [1], "maxDimension": 1200, "runOcr": False, "orientationOverrides": {"1": 180}},
     )
     assert analyzed.status_code == 200, analyzed.text
     summary = analyzed.json()
@@ -1384,6 +1392,9 @@ def test_local_image_analysis_job_endpoint_saves_report_and_authenticated_previe
     assert summary["remoteRequests"] == 0
     assert summary["modelJsonChanged"] is False
     assert summary["pagesAnalyzed"] == 1
+    assert summary["orientationCorrectionsApplied"] == 1
+    assert summary["orientationManualOverrides"] == 1
+    assert summary["orientationUncertainPages"] == 0
     assert summary["verifiedSymbols"] == 0
     assert summary["verifiedElectricalConnections"] == 0
 
@@ -1393,6 +1404,10 @@ def test_local_image_analysis_job_endpoint_saves_report_and_authenticated_previe
     assert report["engineeringSafety"]["modelJsonChanged"] is False
     assert report["pages"][0]["symbolAnalysis"]["status"] == "not_configured"
     assert report["pages"][0]["electricalConnections"] == []
+    assert report["pages"][0]["preprocessing"]["orientationDetection"]["status"] == "manual_override"
+    assert report["pages"][0]["preprocessing"]["orientationDetection"]["appliedRotationDeg"] == 180
+    assert report["pages"][0]["image"]["analysisRotationDeg"] == 180
+    assert hashlib.sha256(source_file.read_bytes()).hexdigest() == source_hash_before
 
     preview = client.get(
         f"/v1/jobs/{job_id}/analysis/previews/page_001_overlay.png",
@@ -1446,6 +1461,20 @@ def test_local_image_analysis_rejects_invalid_page_selection_without_changing_jo
         json={"pages": [17], "runOcr": False},
     )
     assert response.status_code == 422
+
+    invalid_rotation = client.post(
+        f"/v1/jobs/{job_id}/analyze",
+        headers=headers,
+        json={"pages": [1], "runOcr": False, "orientationOverrides": {"1": 45}},
+    )
+    assert invalid_rotation.status_code == 422
+
+    missing_override_page = client.post(
+        f"/v1/jobs/{job_id}/analyze",
+        headers=headers,
+        json={"runOcr": False, "orientationOverrides": {"999": 180}},
+    )
+    assert missing_override_page.status_code == 422
     metadata = client.get(f"/v1/jobs/{job_id}", headers=headers).json()
     assert "localImageAnalysis" not in metadata
     assert not (workspace / "jobs" / job_id / "analysis").exists()
