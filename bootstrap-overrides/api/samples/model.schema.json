@@ -158,7 +158,7 @@
                     270
                   ],
                   "default": 0,
-                  "description": "Optional clockwise EPLAN symbol rotation in degrees."
+                  "description": "Optional EPLAN API rotation angle in degrees (converted to radians); only quarter turns are supported."
                 }
               }
             }
