@@ -45,3 +45,13 @@ This is not yet a claim of runtime success on the target machine: the Add-in mus
 The `GET /image-project/symbol-pins` Bridge route invokes the same `EplanImageProjectCapabilities` action and returns its embedded `symbolPinCatalog` object; it does not dispatch a second action. The `pinIndex` in this repository's model is the zero-based index into `Function.Pins`, not `Function.GraphicalConnectionPoints`. EPLAN distinguishes logical Function pins from graphical symbol connection points. `Pin.SymbolConnPoint` must be non-null for a routeable logical pin. The read-only M3 catalog reports both arrays and their mapping.
 
 The API Add-in has not been compiled against the user's EPLAN installation in this Linux build environment. The one-button Windows launcher compiles it against the local EPLAN 2022 DLLs and verifies the capabilities action before the local API is started.
+
+## Symbol library resolution for newly created projects
+
+A template can create a valid EPLAN project without storing every symbol library that the model needs. Do not assume that a library readable in the currently active source project is automatically available in the newly created output project.
+
+For API 2.9 / EPLAN 2022, the writer first tries `SymbolLibrary(Project, libraryName)` for a library stored in the target project. If that lookup fails, it opens a parameterless `SymbolLibrary` and calls `Initialize(libraryName)` to access the EPLAN system master-data pool. A lease keeps the library alive while symbol variants and Functions are created; it calls `Close()` only when the system-pool initialization indicates that the caller owns the open/close lifecycle.
+
+This distinction is important because `Initialize(Project, String)` opens a project library, while `Initialize(String)` opens a library from the system master-data pool. The Add-in code now follows both paths and reports both lookup failures rather than silently assuming the template contains the library.
+
+The automated source-contract tests cover the fallback path. They do not replace compilation against the installed EPLAN 2022 assemblies or a runtime test on the target workstation.
