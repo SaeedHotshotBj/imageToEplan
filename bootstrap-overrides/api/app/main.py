@@ -557,7 +557,7 @@ def get_job(job_id: str) -> dict[str, Any]:
     folder = job_dir(job_id)
     return read_job(folder)
 
-@app.get("/v1/jobs/latest", dependencies=[Depends(require_auth)])
+@app.get("/v1/latest-job", dependencies=[Depends(require_auth)])
 def get_latest_job() -> dict[str, Any]:
     """Restore the most recent image job that has not entered an EPLAN build attempt."""
     candidates: list[tuple[float, dict[str, Any]]] = []
