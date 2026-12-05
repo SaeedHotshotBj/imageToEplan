@@ -1191,6 +1191,119 @@ def _synthetic_electrical_image_bytes():
     return buffer.getvalue()
 
 
+
+
+def _synthetic_title_block_image():
+    from PIL import Image, ImageDraw
+
+    image = Image.new("L", (1200, 900), 255)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((50, 680, 1150, 860), outline=0, width=5)
+    for y in (710, 750, 800):
+        draw.line((50, y, 1150, y), fill=0, width=4)
+    for x in (220, 500, 700, 930):
+        draw.line((x, 680, x, 860), fill=0, width=4)
+    return image
+
+
+def test_local_orientation_detector_handles_all_four_right_angle_corrections():
+    import numpy as np
+    from app.local_vision import _detect_page_orientation
+
+    upright = _synthetic_title_block_image()
+    cases = (
+        (upright, 0),
+        (upright.rotate(180, expand=True), 180),
+        (upright.rotate(-90, expand=True), 90),
+        (upright.rotate(90, expand=True), -90),
+    )
+    for image, expected_rotation in cases:
+        result = _detect_page_orientation(np.asarray(image, dtype=np.uint8))
+        assert result["status"] == "confident"
+        assert result["recommendedRotationDeg"] == expected_rotation
+        assert result["bestScore"] >= 0.08
+        assert result["dominanceRatio"] >= 1.25
+
+
+def test_local_orientation_detector_leaves_dense_ambiguous_table_unrotated():
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from app.local_vision import _detect_page_orientation
+
+    image = Image.new("L", (1200, 900), 255)
+    draw = ImageDraw.Draw(image)
+    for x in range(40, 1161, 80):
+        draw.line((x, 30, x, 870), fill=0, width=3)
+    for y in range(30, 871, 65):
+        draw.line((40, y, 1160, y), fill=0, width=3)
+
+    result = _detect_page_orientation(np.asarray(image, dtype=np.uint8))
+    assert result["status"] == "uncertain"
+    assert result["recommendedRotationDeg"] == 0
+
+
+def test_orientation_coordinate_mapping_round_trips_source_points_and_boxes():
+    from app.local_vision import _map_point_to_source, _map_box_to_source
+
+    source_width, source_height = 100, 60
+    source_point = (10.0, 20.0)
+    oriented_points = {
+        0: (10.0, 20.0),
+        180: (89.0, 39.0),
+        90: (20.0, 89.0),
+        -90: (39.0, 10.0),
+    }
+    for rotation, oriented_point in oriented_points.items():
+        mapped = _map_point_to_source(
+            oriented_point[0], oriented_point[1],
+            rotation, source_width, source_height, 1.0,
+        )
+        assert mapped == source_point
+
+    # A 10x8 source box at x=10,y=20 transforms into the correct swapped
+    # rectangle for quarter turns and returns to the same source bounding box.
+    for rotation, box in {
+        0: (10.0, 20.0, 10.0, 8.0),
+        180: (79.0, 31.0, 10.0, 8.0),
+        90: (31.0, 79.0, 8.0, 10.0),
+        -90: (20.0, 10.0, 8.0, 10.0),
+    }.items():
+        mapped_box = _map_box_to_source(
+            *box, rotation, source_width, source_height, 1.0,
+        )
+        assert mapped_box == (10.0, 20.0, 10.0, 8.0)
+
+
+def test_analysis_manual_rotation_changes_only_analysis_copy_and_maps_candidates_back(tmp_path):
+    import hashlib
+    import numpy as np
+    from app.local_vision import analyze_image_file
+
+    source_image = _synthetic_title_block_image().convert("RGB")
+    buffer = tmp_path / "source_page.png"
+    source_image.save(buffer)
+    source_hash = hashlib.sha256(buffer.read_bytes()).hexdigest()
+
+    result = analyze_image_file(
+        buffer,
+        page_number=17,
+        preview_directory=tmp_path / "previews",
+        max_dimension=1200,
+        run_ocr=False,
+        orientation_override_deg=180,
+    )
+
+    orientation = result["preprocessing"]["orientationDetection"]
+    assert orientation["status"] == "manual_override"
+    assert orientation["appliedRotationDeg"] == 180
+    assert orientation["appliedToAnalysis"] is True
+    assert orientation["sourceImageChanged"] is False
+    assert result["image"]["analysisRotationDeg"] == 180
+    assert result["lineSegments"]
+    assert all(item["coordinateFrame"] == "original-image-pixels" for item in result["lineSegments"])
+    assert hashlib.sha256(buffer.read_bytes()).hexdigest() == source_hash
+
+
 def test_local_vision_extracts_geometric_candidates_without_claiming_symbols_or_connections(tmp_path):
     from PIL import Image
     from app.local_vision import analyze_image_file
@@ -1210,6 +1323,10 @@ def test_local_vision_extracts_geometric_candidates_without_claiming_symbols_or_
     assert result["image"]["heightPx"] == 960
     assert result["preprocessing"]["adaptiveThreshold"] is True
     assert result["preprocessing"]["deskew"]["applied"] is False
+    assert result["preprocessing"]["orientationDetection"]["status"] == "uncertain"
+    assert result["preprocessing"]["orientationDetection"]["appliedToAnalysis"] is False
+    assert result["preprocessing"]["orientationDetection"]["sourceImageChanged"] is False
+    assert result["image"]["analysisRotationDeg"] == 0
     geometry_roi = result["preprocessing"]["geometryAnalysisRegionPx"]
     assert geometry_roi["coordinateFrame"] == "original-image-pixels"
     assert 0 < geometry_roi["left"] < geometry_roi["right"] < result["image"]["widthPx"]
