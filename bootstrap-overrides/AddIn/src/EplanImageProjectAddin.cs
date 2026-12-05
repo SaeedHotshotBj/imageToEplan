@@ -14,6 +14,7 @@ using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.Graphics;
 using Eplan.EplApi.DataModel.MasterData;
+using Eplan.EplApi.HEServices;
 
 public sealed class ImageProjectAddInModule : IEplAddIn
 {
@@ -29,6 +30,13 @@ public sealed class ImageProjectCapabilitiesAction : IEplAction
     public bool OnRegister(ref string Name, ref int Ordinal) { Name = "EplanImageProjectCapabilities"; Ordinal = 70; return true; }
     public void GetActionProperties(ref ActionProperties actionProperties) { }
     public bool Execute(ActionCallingContext context) { return ImageProjectWorkflow.WriteCapabilities(); }
+}
+
+public sealed class ImageProjectSymbolPinsAction : IEplAction
+{
+    public bool OnRegister(ref string Name, ref int Ordinal) { Name = "EplanImageProjectSymbolPins"; Ordinal = 69; return true; }
+    public void GetActionProperties(ref ActionProperties actionProperties) { }
+    public bool Execute(ActionCallingContext context) { return ImageProjectWorkflow.WriteSymbolPinCatalog(); }
 }
 
 public sealed class ImageProjectValidateAction : IEplAction
@@ -77,9 +85,11 @@ internal static class ImageProjectWorkflow
                 { "ok", true }, { "apiGeneration", "2.9" }, { "eplanVersion", "2022" },
                 { "templatesDirectory", templatesDir }, { "templates", templates },
                 { "supportedPageTypes", new string[] { "Circuit" } },
-                { "supportedNativeObjects", new string[] { "SymbolReference/Function", "Text", "GraphicLine", "SourcePageImage" } },
-                { "electricalConnections", false },
-                { "notes", new string[] { "Only verified model objects are written.", "SourcePageImage mode places the original scan image on an EPLAN page as a raster reference.", "A raster reference page is not a vectorized or electrically connected schematic.", "Graphic lines are not electrical connections.", "Connection generation is intentionally disabled until verified pin-to-pin topology is supplied and tested." } }
+                { "supportedNativeObjects", new string[] { "SymbolReference/Function", "Text", "GraphicLine", "DynamicConnectionLine", "SourcePageImage" } },
+                { "electricalConnections", true },
+                { "connectionGeneration", "DynamicConnectionLine + Generate.Connections(Project)" },
+                { "connectionEndpointIndexing", "Zero-based index into Function.GraphicalConnectionPoints for the created symbol reference." },
+                { "notes", new string[] { "Only verified model objects are written.", "SourcePageImage mode places the original scan image on an EPLAN page as a raster reference.", "A raster reference page is not a vectorized schematic.", "GraphicLine remains decorative; native wires use DynamicConnectionLine and are regenerated through Generate.Connections(Project).", "Every native wire must identify two verified symbol IDs and zero-based pin indexes; waypoint geometry is not substituted for endpoint pins." } }
             };
             WriteJson(outFile, result);
             return true;
@@ -89,6 +99,79 @@ internal static class ImageProjectWorkflow
             WriteJsonSafe(outFile, Failure("capabilities", ex));
             return false;
         }
+    }
+
+    // Read-only diagnostic: exports the installed IEC_symbol/M3 variant 0 connection points.
+    // It never creates or modifies project data.
+    public static bool WriteSymbolPinCatalog()
+    {
+        string outFile = Path.Combine(Root, "symbol-pins.json");
+        try
+        {
+            Directory.CreateDirectory(Root);
+            Project project = new ProjectManager().CurrentProject;
+            if (project == null) throw new InvalidOperationException("No EPLAN project is open. Open a project to inspect installed symbol master data.");
+            const string libraryName = "IEC_symbol";
+            const string symbolName = "M3";
+            const int variantNumber = 0;
+            SymbolLibrary library = new SymbolLibrary(project, libraryName);
+            Symbol symbol = new Symbol(library, symbolName);
+            SymbolVariant variant = new SymbolVariant();
+            variant.Initialize(symbol, variantNumber);
+
+            List<Dictionary<string, object>> points = new List<Dictionary<string, object>>();
+            IEnumerable rawPoints = variant.ConnectionPoints as IEnumerable;
+            if (rawPoints != null)
+            {
+                foreach (object point in rawPoints)
+                {
+                    object location = ReadPublicProperty(point, "Location");
+                    Dictionary<string, object> item = new Dictionary<string, object> {
+                        { "index", ReadPublicProperty(point, "Index") },
+                        { "direction", SafeString(ReadPublicProperty(point, "Direction")) },
+                        { "xRelativeMm", ReadPublicProperty(location, "X") },
+                        { "yRelativeMm", ReadPublicProperty(location, "Y") },
+                        { "runtimeType", point == null ? "" : point.GetType().FullName }
+                    };
+                    points.Add(item);
+                }
+            }
+            bool foundPoints = points.Count > 0;
+            Dictionary<string, object> result = new Dictionary<string, object> {
+                { "ok", foundPoints }, { "stage", "read_only_symbol_pin_catalog" },
+                { "apiGeneration", "2.9" }, { "eplanVersion", "2022" },
+                { "projectName", project.ProjectName ?? "" },
+                { "library", libraryName }, { "symbol", symbolName }, { "variant", variantNumber },
+                { "connectionPointCount", points.Count }, { "connectionPoints", points },
+                { "readOnly", true },
+                { "note", "Indices and relative graphical connection-point positions are read from the installed EPLAN symbol variant. Logical pin designations are not inferred." }
+            };
+            if (!foundPoints) result["error"] = "IEC_symbol/M3 variant 0 returned no graphical connection points.";
+            WriteJson(outFile, result);
+            return foundPoints;
+        }
+        catch (Exception ex)
+        {
+            WriteJsonSafe(outFile, Failure("symbol_pin_catalog", ex));
+            return false;
+        }
+    }
+
+    private static object ReadPublicProperty(object instance, string propertyName)
+    {
+        if (instance == null) return null;
+        try
+        {
+            System.Reflection.PropertyInfo property = instance.GetType().GetProperty(propertyName,
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+            return property == null ? null : property.GetValue(instance, null);
+        }
+        catch { return null; }
+    }
+
+    private static string SafeString(object value)
+    {
+        return value == null ? "" : Convert.ToString(value, CultureInfo.InvariantCulture);
     }
 
     public static bool ValidateCurrentJob()
@@ -130,6 +213,9 @@ internal static class ImageProjectWorkflow
         int textsCreated = 0;
         int graphicLinesCreated = 0;
         int sourceImagesCreated = 0;
+        int nativeConnectionLineSegmentsCreated = 0;
+        int requestedNativeConnections = 0;
+        int nativeConnectionsVerified = 0;
         try
         {
             jobDir = GetCurrentJobDirectory();
@@ -156,6 +242,8 @@ internal static class ImageProjectWorkflow
 
             List<object> pages = AsList(Get(model, "pages"));
             pages.Sort(delegate(object a, object b) { return GetInt(Get(a, "pageNumber")).CompareTo(GetInt(Get(b, "pageNumber"))); });
+            List<Dictionary<string, object>> expectedConnectionEdges = new List<Dictionary<string, object>>();
+
             foreach (object pageObj in pages)
             {
                 Dictionary<string, object> pageSpec = pageObj as Dictionary<string, object>;
@@ -223,6 +311,7 @@ internal static class ImageProjectWorkflow
                     sourceImagesCreated++;
                 }
 
+                Dictionary<string, Function> pageFunctions = new Dictionary<string, Function>(StringComparer.Ordinal);
                 List<object> symbols = AsList(Get(pageSpec, "symbols"));
                 foreach (object symbolObj in symbols)
                 {
@@ -240,6 +329,21 @@ internal static class ImageProjectWorkflow
                     string visibleName = GetString(Get(symbolSpec, "visibleName"));
                     if (!String.IsNullOrWhiteSpace(visibleName)) function.VisibleName = visibleName;
                     function.Location = new PointD(GetDouble(Get(symbolSpec, "xMm")), GetDouble(Get(symbolSpec, "yMm")));
+
+                    int rotationDeg = GetInt(Get(symbolSpec, "rotationDeg"));
+                    if (rotationDeg != 0)
+                    {
+                        new Edit().Rotate(new Placement[] { function }, function.Location,
+                            rotationDeg * Math.PI / 180.0);
+                    }
+
+                    string symbolId = GetString(Get(symbolSpec, "id"));
+                    if (!String.IsNullOrWhiteSpace(symbolId))
+                    {
+                        if (pageFunctions.ContainsKey(symbolId))
+                            throw new InvalidDataException("Duplicate symbol id on page " + GetInt(Get(pageSpec, "pageNumber")) + ": " + symbolId);
+                        pageFunctions.Add(symbolId, function);
+                    }
                     symbolsCreated++;
                 }
 
@@ -266,13 +370,78 @@ internal static class ImageProjectWorkflow
                         graphicLinesCreated++;
                     }
                 }
+
+                foreach (object connectionObj in AsList(Get(pageSpec, "connections")))
+                {
+                    Dictionary<string, object> connectionSpec = connectionObj as Dictionary<string, object>;
+                    string connectionId = GetString(Get(connectionSpec, "id"));
+                    Dictionary<string, object> from = Get(connectionSpec, "from") as Dictionary<string, object>;
+                    Dictionary<string, object> to = Get(connectionSpec, "to") as Dictionary<string, object>;
+                    string fromId = GetString(Get(from, "symbolId"));
+                    string toId = GetString(Get(to, "symbolId"));
+                    int fromPinIndex = GetInt(Get(from, "pinIndex"));
+                    int toPinIndex = GetInt(Get(to, "pinIndex"));
+
+                    Function fromFunction;
+                    Function toFunction;
+                    if (!pageFunctions.TryGetValue(fromId, out fromFunction))
+                        throw new InvalidDataException("Connection " + connectionId + " references missing source symbol id: " + fromId);
+                    if (!pageFunctions.TryGetValue(toId, out toFunction))
+                        throw new InvalidDataException("Connection " + connectionId + " references missing target symbol id: " + toId);
+
+                    PointD fromPoint = GetAbsolutePinLocation(fromFunction, fromPinIndex, connectionId + " source");
+                    PointD toPoint = GetAbsolutePinLocation(toFunction, toPinIndex, connectionId + " target");
+                    List<PointD> route = new List<PointD>();
+                    route.Add(fromPoint);
+                    foreach (object waypointObj in AsList(Get(connectionSpec, "waypoints")))
+                    {
+                        Dictionary<string, object> waypoint = waypointObj as Dictionary<string, object>;
+                        PointD waypointPoint = new PointD(GetDouble(Get(waypoint, "xMm")), GetDouble(Get(waypoint, "yMm")));
+                        PointD previous = route[route.Count - 1];
+                        if (Math.Abs(previous.X - waypointPoint.X) < 0.0001 && Math.Abs(previous.Y - waypointPoint.Y) < 0.0001)
+                            throw new InvalidDataException("Connection " + connectionId + " contains a zero-length segment at a waypoint.");
+                        route.Add(waypointPoint);
+                    }
+                    PointD last = route[route.Count - 1];
+                    if (Math.Abs(last.X - toPoint.X) < 0.0001 && Math.Abs(last.Y - toPoint.Y) < 0.0001)
+                        throw new InvalidDataException("Connection " + connectionId + " has identical consecutive end points.");
+                    route.Add(toPoint);
+
+                    for (int i = 0; i < route.Count - 1; i++)
+                    {
+                        DynamicConnectionLine connectionLine = new DynamicConnectionLine();
+                        connectionLine.Create(page);
+                        connectionLine.SetGraphics(route[i], route[i + 1]);
+                        nativeConnectionLineSegmentsCreated++;
+                    }
+                    requestedNativeConnections++;
+                    expectedConnectionEdges.Add(new Dictionary<string, object> {
+                        { "id", connectionId }, { "fromFunction", fromFunction }, { "fromPinIndex", fromPinIndex },
+                        { "toFunction", toFunction }, { "toPinIndex", toPinIndex }
+                    });
+                }
+            }
+
+            if (requestedNativeConnections > 0)
+            {
+                new Generate().Connections(createdProject);
+                foreach (Dictionary<string, object> edge in expectedConnectionEdges)
+                {
+                    Function fromFunction = (Function)edge["fromFunction"];
+                    Function toFunction = (Function)edge["toFunction"];
+                    int fromPinIndex = (int)edge["fromPinIndex"];
+                    int toPinIndex = (int)edge["toPinIndex"];
+                    if (!HasNativeConnection(fromFunction, fromPinIndex, toFunction, toPinIndex))
+                        throw new InvalidOperationException("EPLAN did not generate the expected native electrical connection on the reviewed graphical pins: " + GetString(edge["id"]));
+                    nativeConnectionsVerified++;
+                }
+                if (nativeConnectionsVerified != requestedNativeConnections)
+                    throw new InvalidOperationException("EPLAN native connection verification count does not match the reviewed model.");
             }
 
             bool saveOk = new CommandLineInterpreter().Execute("save");
             if (!saveOk) throw new InvalidOperationException("EPLAN Save action returned false after model objects were created. Inspect the newly created output project before retrying.");
 
-            // Do not report a successful build just because the API action returned true.
-            // EPLAN projects consist of the .elk link file and its .edb project database directory.
             string databasePath = createdProject.ProjectDirectoryPath ?? Path.Combine(projectFolder, projectName + ".edb");
             DateTime artifactDeadline = DateTime.UtcNow.AddSeconds(20);
             while (DateTime.UtcNow < artifactDeadline &&
@@ -289,7 +458,10 @@ internal static class ImageProjectWorkflow
                 { "projectLinkPath", linkPath }, { "projectDatabasePath", databasePath },
                 { "pagesCreated", pagesCreated }, { "sourcePageImagesCreated", sourceImagesCreated }, { "nativeSymbolsCreated", symbolsCreated },
                 { "textObjectsCreated", textsCreated }, { "graphicalLineSegmentsCreated", graphicLinesCreated },
-                { "electricalConnectionsCreated", 0 }, { "electricalConnectionsNote", "No electrical connections were inferred or written in this version." },
+                { "nativeConnectionLineSegmentsCreated", nativeConnectionLineSegmentsCreated },
+                { "electricalConnectionsRequested", requestedNativeConnections },
+                { "electricalConnectionsCreated", nativeConnectionsVerified },
+                { "electricalConnectionsNote", "Each requested pin-to-pin route was written as EPLAN DynamicConnectionLine segments, followed by Generate.Connections(Project), and verified against both endpoint functions." },
                 { "saved", true }, { "message", "New EPLAN project created from the selected template and saved. Review the project in EPLAN before production use." }
             };
             WriteJson(outFile, success);
@@ -304,10 +476,49 @@ internal static class ImageProjectWorkflow
             fail["nativeSymbolsCreatedBeforeFailure"] = symbolsCreated;
             fail["textObjectsCreatedBeforeFailure"] = textsCreated;
             fail["graphicalLineSegmentsCreatedBeforeFailure"] = graphicLinesCreated;
+            fail["nativeConnectionLineSegmentsCreatedBeforeFailure"] = nativeConnectionLineSegmentsCreated;
+            fail["electricalConnectionsRequested"] = requestedNativeConnections;
+            fail["electricalConnectionsCreatedBeforeFailure"] = nativeConnectionsVerified;
             fail["instruction"] = createdProject != null ? "A partial NEW output project may exist. Inspect or remove it in EPLAN before retrying. Source projects were not targeted." : "No output project was created.";
             WriteJsonSafe(outFile, fail);
             return false;
         }
+    }
+
+    private static PointD GetAbsolutePinLocation(Function function, int pinIndex, string label)
+    {
+        if (function == null) throw new InvalidDataException(label + ": symbol function is missing.");
+        PinBase[] pins = function.GraphicalConnectionPoints;
+        if (pins == null || pinIndex < 0 || pinIndex >= pins.Length)
+            throw new InvalidDataException(label + ": pinIndex " + pinIndex + " is outside the actual EPLAN symbol connection-point range.");
+        // PinBase.Location is defined by EPLAN as relative to the symbol insertion point.
+        // Function.Location is the page insertion point after any requested EPLAN rotation.
+        PointD relative = pins[pinIndex].Location;
+        PointD insertion = function.Location;
+        return new PointD(insertion.X + relative.X, insertion.Y + relative.Y);
+    }
+
+    private static bool HasNativeConnection(Function source, int sourcePinIndex, Function target, int targetPinIndex)
+    {
+        if (source == null || target == null) return false;
+        Connection[] connections = source.Connections;
+        if (connections == null) return false;
+        foreach (Connection connection in connections)
+        {
+            if (connection == null) continue;
+            SymbolReference start = connection.StartSymbolReference;
+            SymbolReference end = connection.EndSymbolReference;
+            PinBase startPoint = connection.StartSymbolConnPoint;
+            PinBase endPoint = connection.EndSymbolConnPoint;
+            if (start == null || end == null || startPoint == null || endPoint == null) continue;
+
+            bool forward = start.Equals(source) && end.Equals(target) &&
+                           startPoint.Index == sourcePinIndex && endPoint.Index == targetPinIndex;
+            bool reverse = start.Equals(target) && end.Equals(source) &&
+                           startPoint.Index == targetPinIndex && endPoint.Index == sourcePinIndex;
+            if (forward || reverse) return true;
+        }
+        return false;
     }
 
     private static List<string> ValidateModel(Dictionary<string, object> model, string jobDir, bool verifyTemplate)
@@ -342,10 +553,25 @@ internal static class ImageProjectWorkflow
                 if (rawArray != null && !IsJsonArray(rawArray)) errors.Add(arrayName + " must be an array on page " + number);
                 if (AsList(rawArray).Count > 5000) errors.Add(arrayName + " exceeds 5000 entries on page " + number);
             }
-            foreach (object symbolObj in AsList(Get(page, "symbols")))
+            List<object> pageSymbols = AsList(Get(page, "symbols"));
+            Dictionary<string, Dictionary<string, object>> symbolsById = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+            foreach (object symbolObj in pageSymbols)
             {
                 Dictionary<string, object> symbol = symbolObj as Dictionary<string, object>;
                 if (symbol == null) { errors.Add("Invalid symbol entry on page " + number); continue; }
+                string symbolId = GetString(Get(symbol, "id"));
+                if (!String.IsNullOrWhiteSpace(symbolId))
+                {
+                    if (!Regex.IsMatch(symbolId, "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"))
+                        errors.Add("Symbol id must be a safe identifier of 1-128 characters on page " + number);
+                    else if (symbolsById.ContainsKey(symbolId))
+                        errors.Add("Duplicate symbol id " + symbolId + " on page " + number);
+                    else symbolsById.Add(symbolId, symbol);
+                }
+                object rawRotation = Get(symbol, "rotationDeg");
+                if (rawRotation != null && (!IsInteger(rawRotation) ||
+                    (GetInt(rawRotation) != 0 && GetInt(rawRotation) != 90 && GetInt(rawRotation) != 180 && GetInt(rawRotation) != 270)))
+                    errors.Add("Symbol rotationDeg must be 0, 90, 180 or 270 on page " + number);
                 if (!IsTrue(Get(symbol, "verified"))) errors.Add("Symbol " + GetString(Get(symbol, "deviceTag")) + " is not verified");
                 object rawConfidence = Get(symbol, "confidence");
                 double confidence = GetDouble(rawConfidence);
@@ -373,9 +599,57 @@ internal static class ImageProjectWorkflow
                 if (!IsNumber(rawHeight) || Double.IsNaN(textHeight) || Double.IsInfinity(textHeight) || textHeight <= 0 || textHeight > 50) errors.Add("Text height must be numeric, > 0 and <= 50 mm");
                 if (!ValidCoordinate(Get(text, "xMm")) || !ValidCoordinate(Get(text, "yMm"))) errors.Add("Text coordinates must be finite and within +/- 10000 mm");
             }
-            if (AsList(Get(page, "connections")).Count > 0)
-                errors.Add("Electrical connections are reserved but not implemented by this writer. The build will not replace them with graphic lines.");
-            List<object> pageSymbols = AsList(Get(page, "symbols"));
+            List<object> pageConnections = AsList(Get(page, "connections"));
+            int connectionIndex = 0;
+            foreach (object connectionObj in pageConnections)
+            {
+                connectionIndex++;
+                Dictionary<string, object> connection = connectionObj as Dictionary<string, object>;
+                if (connection == null) { errors.Add("Invalid electrical connection entry on page " + number); continue; }
+                string connectionId = GetString(Get(connection, "id"));
+                if (String.IsNullOrWhiteSpace(connectionId) || !Regex.IsMatch(connectionId, "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"))
+                    errors.Add("Electrical connection requires a safe id on page " + number);
+                if (!IsTrue(Get(connection, "verified")))
+                    errors.Add("Electrical connection " + connectionId + " is not verified on page " + number);
+                object rawConfidence = Get(connection, "confidence");
+                double confidence = GetDouble(rawConfidence);
+                if (!IsNumber(rawConfidence) || Double.IsNaN(confidence) || Double.IsInfinity(confidence) || confidence < 0.90 || confidence > 1.0)
+                    errors.Add("Electrical connection confidence must be a numeric value from 0.90 to 1.00: " + connectionId);
+
+                Dictionary<string, object> from = Get(connection, "from") as Dictionary<string, object>;
+                Dictionary<string, object> to = Get(connection, "to") as Dictionary<string, object>;
+                string fromId = GetString(Get(from, "symbolId"));
+                string toId = GetString(Get(to, "symbolId"));
+                object fromPin = Get(from, "pinIndex");
+                object toPin = Get(to, "pinIndex");
+                if (from == null || !symbolsById.ContainsKey(fromId))
+                    errors.Add("Electrical connection " + connectionId + " references a missing source symbol id on page " + number);
+                if (to == null || !symbolsById.ContainsKey(toId))
+                    errors.Add("Electrical connection " + connectionId + " references a missing target symbol id on page " + number);
+                if (!IsInteger(fromPin) || GetInt(fromPin) < 0 || GetInt(fromPin) > 1024)
+                    errors.Add("Electrical connection " + connectionId + " source pinIndex must be a zero-based integer from 0 to 1024");
+                if (!IsInteger(toPin) || GetInt(toPin) < 0 || GetInt(toPin) > 1024)
+                    errors.Add("Electrical connection " + connectionId + " target pinIndex must be a zero-based integer from 0 to 1024");
+                if (fromId == toId && IsInteger(fromPin) && IsInteger(toPin) && GetInt(fromPin) == GetInt(toPin))
+                    errors.Add("Electrical connection " + connectionId + " cannot connect a pin to itself");
+
+                List<object> waypoints = AsList(Get(connection, "waypoints"));
+                if (waypoints.Count > 998) errors.Add("Electrical connection " + connectionId + " has more than 998 waypoints");
+                PointD? previous = null;
+                foreach (object waypointObj in waypoints)
+                {
+                    Dictionary<string, object> waypoint = waypointObj as Dictionary<string, object>;
+                    if (waypoint == null || !ValidCoordinate(Get(waypoint, "xMm")) || !ValidCoordinate(Get(waypoint, "yMm")))
+                    {
+                        errors.Add("Electrical connection " + connectionId + " has an invalid waypoint on page " + number);
+                        continue;
+                    }
+                    PointD current = new PointD(GetDouble(Get(waypoint, "xMm")), GetDouble(Get(waypoint, "yMm")));
+                    if (previous.HasValue && Math.Abs(previous.Value.X - current.X) < 0.0001 && Math.Abs(previous.Value.Y - current.Y) < 0.0001)
+                        errors.Add("Electrical connection " + connectionId + " has consecutive duplicate waypoints");
+                    previous = current;
+                }
+            }
             List<object> pageTexts = AsList(Get(page, "texts"));
             List<object> pageLines = AsList(Get(page, "graphicsLines"));
             foreach (object lineObj in pageLines)
@@ -407,10 +681,10 @@ internal static class ImageProjectWorkflow
                 }
                 if (GetInt(Get(page, "sourceWidthPx")) <= 0 || GetInt(Get(page, "sourceHeightPx")) <= 0)
                     errors.Add("Page " + number + ": source image pixel dimensions are required.");
-                if (pageSymbols.Count + pageTexts.Count + pageLines.Count != 0)
-                    errors.Add("Page " + number + ": sourceImageOnly cannot be mixed with vector objects.");
+                if (pageSymbols.Count + pageTexts.Count + pageLines.Count + pageConnections.Count != 0)
+                    errors.Add("Page " + number + ": sourceImageOnly cannot be mixed with vector objects or electrical connections.");
             }
-            else if (pageSymbols.Count + pageTexts.Count + pageLines.Count == 0)
+            else if (pageSymbols.Count + pageTexts.Count + pageLines.Count + pageConnections.Count == 0)
                 errors.Add("Page " + number + " has no analyzed drawing objects; an empty draft cannot be built as a schematic.");
         }
         return errors;
