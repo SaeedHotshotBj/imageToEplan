@@ -485,6 +485,19 @@ internal static class ImageProjectWorkflow
         }
     }
 
+    private static int GetInstalledSymbolPinCount(Project project, Dictionary<string, object> symbolSpec)
+    {
+        string libraryName = GetString(Get(symbolSpec, "library"));
+        string symbolName = GetString(Get(symbolSpec, "symbol"));
+        int variantNumber = GetInt(Get(symbolSpec, "variant"));
+        SymbolLibrary library = new SymbolLibrary(project, libraryName);
+        Symbol symbol = new Symbol(library, symbolName);
+        SymbolVariant variant = new SymbolVariant();
+        variant.Initialize(symbol, variantNumber);
+        PinBase[] points = variant.ConnectionPoints;
+        return points == null ? 0 : points.Length;
+    }
+
     private static PointD GetAbsolutePinLocation(Function function, int pinIndex, string label)
     {
         if (function == null) throw new InvalidDataException(label + ": symbol function is missing.");
@@ -600,6 +613,7 @@ internal static class ImageProjectWorkflow
                 if (!ValidCoordinate(Get(text, "xMm")) || !ValidCoordinate(Get(text, "yMm"))) errors.Add("Text coordinates must be finite and within +/- 10000 mm");
             }
             List<object> pageConnections = AsList(Get(page, "connections"));
+            HashSet<string> connectionIds = new HashSet<string>(StringComparer.Ordinal);
             int connectionIndex = 0;
             foreach (object connectionObj in pageConnections)
             {
@@ -609,6 +623,8 @@ internal static class ImageProjectWorkflow
                 string connectionId = GetString(Get(connection, "id"));
                 if (String.IsNullOrWhiteSpace(connectionId) || !Regex.IsMatch(connectionId, "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"))
                     errors.Add("Electrical connection requires a safe id on page " + number);
+                else if (!connectionIds.Add(connectionId))
+                    errors.Add("Duplicate electrical connection id " + connectionId + " on page " + number);
                 if (!IsTrue(Get(connection, "verified")))
                     errors.Add("Electrical connection " + connectionId + " is not verified on page " + number);
                 object rawConfidence = Get(connection, "confidence");
@@ -633,7 +649,10 @@ internal static class ImageProjectWorkflow
                 if (fromId == toId && IsInteger(fromPin) && IsInteger(toPin) && GetInt(fromPin) == GetInt(toPin))
                     errors.Add("Electrical connection " + connectionId + " cannot connect a pin to itself");
 
-                List<object> waypoints = AsList(Get(connection, "waypoints"));
+                object rawWaypoints = Get(connection, "waypoints");
+                if (rawWaypoints != null && !IsJsonArray(rawWaypoints))
+                    errors.Add("Electrical connection " + connectionId + " waypoints must be an array");
+                List<object> waypoints = AsList(rawWaypoints);
                 if (waypoints.Count > 998) errors.Add("Electrical connection " + connectionId + " has more than 998 waypoints");
                 PointD? previous = null;
                 foreach (object waypointObj in waypoints)
@@ -650,6 +669,56 @@ internal static class ImageProjectWorkflow
                     previous = current;
                 }
             }
+            if (pageConnections.Count > 0)
+            {
+                Project currentProject = new ProjectManager().CurrentProject;
+                if (currentProject == null)
+                {
+                    errors.Add("Page " + number + ": open an EPLAN project before validating native pin-to-pin connections; installed symbol pin indexes cannot be preflighted without a current project.");
+                }
+                else
+                {
+                    Dictionary<string, int> pinCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    foreach (object connectionObj in pageConnections)
+                    {
+                        Dictionary<string, object> connection = connectionObj as Dictionary<string, object>;
+                        if (connection == null) continue;
+                        foreach (string endpointName in new string[] { "from", "to" })
+                        {
+                            Dictionary<string, object> endpoint = Get(connection, endpointName) as Dictionary<string, object>;
+                            if (endpoint == null) continue;
+                            string symbolId = GetString(Get(endpoint, "symbolId"));
+                            int pinIndex = GetInt(Get(endpoint, "pinIndex"));
+                            Dictionary<string, object> symbolSpec;
+                            if (!symbolsById.TryGetValue(symbolId, out symbolSpec)) continue;
+                            string cacheKey = GetString(Get(symbolSpec, "library")) + "\\u001f" +
+                                              GetString(Get(symbolSpec, "symbol")) + "\\u001f" +
+                                              GetInt(Get(symbolSpec, "variant")).ToString(CultureInfo.InvariantCulture);
+                            int pinCount;
+                            if (!pinCounts.TryGetValue(cacheKey, out pinCount))
+                            {
+                                try
+                                {
+                                    pinCount = GetInstalledSymbolPinCount(currentProject, symbolSpec);
+                                    pinCounts.Add(cacheKey, pinCount);
+                                }
+                                catch (Exception ex)
+                                {
+                                    errors.Add("Page " + number + ": cannot resolve EPLAN symbol variant for " + symbolId + ": " + ex.Message);
+                                    pinCounts.Add(cacheKey, -1);
+                                    continue;
+                                }
+                            }
+                            if (pinCount == 0)
+                                errors.Add("Page " + number + ": EPLAN symbol " + symbolId + " has no graphical connection points.");
+                            else if (pinCount > 0 && (pinIndex < 0 || pinIndex >= pinCount))
+                                errors.Add("Page " + number + ": connection " + GetString(Get(connection, "id")) +
+                                    " pinIndex " + pinIndex + " is outside the actual EPLAN symbol pin range 0.." + (pinCount - 1) + " for " + symbolId + ".");
+                        }
+                    }
+                }
+            }
+
             List<object> pageTexts = AsList(Get(page, "texts"));
             List<object> pageLines = AsList(Get(page, "graphicsLines"));
             foreach (object lineObj in pageLines)
