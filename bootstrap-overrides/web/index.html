@@ -197,10 +197,13 @@
     currentModel = null;
     isValidated = false;
     $('projectName').value = latest.projectName || $('projectName').value;
-    $('jobInfo').textContent = 'آخرین Job بازیابی شد: ' + latest.jobId + ' · تعداد تصاویر: ' + (latest.imageCount || (latest.images || []).length) + ' · وضعیت: ' + (latest.status || 'images_received');
+    const retryHint = latest.retryableBuildFailure === true
+      ? ' · تلاش قبلی فقط به دلیل تکراری‌بودن نام پروژه متوقف شد؛ نام پروژه را در کادر «نام پروژه EPLAN» تغییر بده و دوباره بساز.'
+      : '';
+    $('jobInfo').textContent = 'آخرین Job بازیابی شد: ' + latest.jobId + ' · تعداد تصاویر: ' + (latest.imageCount || (latest.images || []).length) + ' · وضعیت: ' + (latest.status || 'images_received') + retryHint;
     $('draftModel').disabled = false;
     $('downloadBundle').disabled = false;
-    $('buildReferenceProject').disabled = latest.buildStarted === true || templates.length === 0;
+    $('buildReferenceProject').disabled = (latest.buildStarted === true && latest.retryableBuildFailure !== true) || templates.length === 0;
     $('validateJob').disabled = true;
     $('buildProject').disabled = true;
     $('uploadModel').disabled = true;
