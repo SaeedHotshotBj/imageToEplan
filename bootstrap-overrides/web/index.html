@@ -199,18 +199,26 @@
     if (!token) throw new Error('ابتدا اتصال EPLAN را برقرار کن.');
     $('readSymbolPins').disabled = true;
     try {
-      const result = await api('/v1/eplan/symbol-pins');
+      const responseData = await api('/v1/eplan/symbol-pins');
+      // Compatibility: a previously running API process may return the full capabilities
+      // manifest, with the read-only pin report nested under symbolPinCatalog.
+      const nestedCatalog = responseData && typeof responseData === 'object'
+        && responseData.symbolPinCatalog && typeof responseData.symbolPinCatalog === 'object'
+        ? responseData.symbolPinCatalog : null;
+      const result = nestedCatalog || responseData;
       const checks = {
         responseIsObject: !!result && typeof result === 'object' && !Array.isArray(result),
         ok: !!result && result.ok === true,
         stage: !!result && result.stage === 'read_only_symbol_pin_catalog',
-        readOnly: !!result && result.readOnly === true
+        readOnly: !!result && result.readOnly === true,
+        usedEmbeddedCatalog: !!nestedCatalog
       };
       if (!checks.responseIsObject || !checks.ok || !checks.stage || !checks.readOnly) {
         const diagnostic = {
-          message: 'EPLAN pin catalog response failed UI verification. The original API response is included below; do not share API or Bridge tokens.',
+          message: 'EPLAN pin catalog response failed UI verification. Inspect the response below; never include API or Bridge tokens.',
           checks: checks,
-          received: result
+          responseKeys: responseData && typeof responseData === 'object' ? Object.keys(responseData) : [],
+          received: responseData
         };
         throw new Error('گزارش نقاط اتصال سمبل از EPLAN تأیید نشد. جزئیات پاسخ دریافتی:\\n' + JSON.stringify(diagnostic, null, 2));
       }
