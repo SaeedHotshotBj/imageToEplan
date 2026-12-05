@@ -243,6 +243,7 @@ internal static class ImageProjectWorkflow
         int textsCreated = 0;
         int graphicLinesCreated = 0;
         int sourceImagesCreated = 0;
+        int pinDesignationsCreated = 0;
         int nativeConnectionLineSegmentsCreated = 0;
         int requestedNativeConnections = 0;
         int nativeConnectionsVerified = 0;
@@ -356,6 +357,22 @@ internal static class ImageProjectWorkflow
                     Function function = new Function();
                     function.Create(page, variant);
                     function.Name = GetString(Get(symbolSpec, "deviceTag"));
+                    foreach (object pinDesignationObj in AsList(Get(symbolSpec, "pinDesignations")))
+                    {
+                        Dictionary<string, object> pinDesignation = pinDesignationObj as Dictionary<string, object>;
+                        if (pinDesignation == null)
+                            throw new InvalidDataException("Invalid pin designation entry for symbol " + GetString(Get(symbolSpec, "deviceTag")));
+                        int logicalPinIndex = GetInt(Get(pinDesignation, "pinIndex"));
+                        Pin logicalPin = GetFunctionPin(function, logicalPinIndex,
+                            "Pin designation for " + GetString(Get(symbolSpec, "deviceTag")));
+                        string designation = GetString(Get(pinDesignation, "designation"));
+                        if (String.IsNullOrWhiteSpace(designation))
+                            throw new InvalidDataException("Empty logical pin designation for symbol " + GetString(Get(symbolSpec, "deviceTag")));
+                        // EPLAN's FUNC_CONNECTIONDESIGNATION property list is one-based,
+                        // while the model's Function.Pins index is zero-based.
+                        function.Properties.FUNC_CONNECTIONDESIGNATION[logicalPin.Index + 1] = designation;
+                        pinDesignationsCreated++;
+                    }
                     string visibleName = GetString(Get(symbolSpec, "visibleName"));
                     if (!String.IsNullOrWhiteSpace(visibleName)) function.VisibleName = visibleName;
                     function.Location = new PointD(GetDouble(Get(symbolSpec, "xMm")), GetDouble(Get(symbolSpec, "yMm")));
@@ -487,6 +504,7 @@ internal static class ImageProjectWorkflow
                 { "projectName", createdProject.ProjectName ?? projectName },
                 { "projectLinkPath", linkPath }, { "projectDatabasePath", databasePath },
                 { "pagesCreated", pagesCreated }, { "sourcePageImagesCreated", sourceImagesCreated }, { "nativeSymbolsCreated", symbolsCreated },
+                { "nativePinDesignationsCreated", pinDesignationsCreated },
                 { "textObjectsCreated", textsCreated }, { "graphicalLineSegmentsCreated", graphicLinesCreated },
                 { "nativeConnectionLineSegmentsCreated", nativeConnectionLineSegmentsCreated },
                 { "electricalConnectionsRequested", requestedNativeConnections },
@@ -504,6 +522,7 @@ internal static class ImageProjectWorkflow
             fail["pagesCreatedBeforeFailure"] = pagesCreated;
             fail["sourcePageImagesCreatedBeforeFailure"] = sourceImagesCreated;
             fail["nativeSymbolsCreatedBeforeFailure"] = symbolsCreated;
+            fail["nativePinDesignationsCreatedBeforeFailure"] = pinDesignationsCreated;
             fail["textObjectsCreatedBeforeFailure"] = textsCreated;
             fail["graphicalLineSegmentsCreatedBeforeFailure"] = graphicLinesCreated;
             fail["nativeConnectionLineSegmentsCreatedBeforeFailure"] = nativeConnectionLineSegmentsCreated;
@@ -676,6 +695,39 @@ internal static class ImageProjectWorkflow
                 object rawVariant = Get(symbol, "variant");
                 if (rawVariant != null && (!IsInteger(rawVariant) || GetInt(rawVariant) < 0 || GetInt(rawVariant) > 999)) errors.Add("Symbol variant must be an integer from 0 to 999");
                 if (!ValidCoordinate(Get(symbol, "xMm")) || !ValidCoordinate(Get(symbol, "yMm"))) errors.Add("Symbol coordinates must be numeric, finite and within +/- 10000 mm");
+
+                object rawPinDesignations = Get(symbol, "pinDesignations");
+                if (rawPinDesignations != null && !IsJsonArray(rawPinDesignations))
+                    errors.Add("pinDesignations must be an array on page " + number + " for symbol " + deviceTag);
+                List<object> pinDesignations = AsList(rawPinDesignations);
+                if (pinDesignations.Count > 1024)
+                    errors.Add("pinDesignations exceeds 1024 entries on page " + number + " for symbol " + deviceTag);
+                HashSet<int> designationIndexes = new HashSet<int>();
+                foreach (object pinDesignationObj in pinDesignations)
+                {
+                    Dictionary<string, object> pinDesignation = pinDesignationObj as Dictionary<string, object>;
+                    if (pinDesignation == null)
+                    {
+                        errors.Add("Invalid pin designation entry on page " + number + " for symbol " + deviceTag);
+                        continue;
+                    }
+                    object rawPinIndex = Get(pinDesignation, "pinIndex");
+                    int designationIndex = GetInt(rawPinIndex);
+                    if (!IsInteger(rawPinIndex) || designationIndex < 0 || designationIndex > 1024)
+                        errors.Add("Pin designation index must be a zero-based Function.Pins index from 0 to 1024 on symbol " + deviceTag);
+                    else if (!designationIndexes.Add(designationIndex))
+                        errors.Add("Duplicate pin designation index " + designationIndex + " on symbol " + deviceTag);
+                    string designation = GetString(Get(pinDesignation, "designation"));
+                    if (String.IsNullOrWhiteSpace(designation) || designation.Length > 255)
+                        errors.Add("Pin designation must contain 1-255 characters on symbol " + deviceTag);
+                    if (!IsTrue(Get(pinDesignation, "verified")))
+                        errors.Add("Pin designation is not verified on symbol " + deviceTag);
+                    object rawPinConfidence = Get(pinDesignation, "confidence");
+                    double pinConfidence = GetDouble(rawPinConfidence);
+                    if (!IsNumber(rawPinConfidence) || Double.IsNaN(pinConfidence) || Double.IsInfinity(pinConfidence) ||
+                        pinConfidence < 0.90 || pinConfidence > 1.0)
+                        errors.Add("Pin designation confidence must be a numeric value from 0.90 to 1.00 on symbol " + deviceTag);
+                }
             }
             foreach (object textObj in AsList(Get(page, "texts")))
             {
@@ -746,7 +798,17 @@ internal static class ImageProjectWorkflow
                     previous = current;
                 }
             }
-            if (pageConnections.Count > 0)
+            bool hasPinDesignations = false;
+            foreach (object pageSymbolObj in pageSymbols)
+            {
+                Dictionary<string, object> pageSymbol = pageSymbolObj as Dictionary<string, object>;
+                if (pageSymbol != null && AsList(Get(pageSymbol, "pinDesignations")).Count > 0)
+                {
+                    hasPinDesignations = true;
+                    break;
+                }
+            }
+            if (pageConnections.Count > 0 || hasPinDesignations)
             {
                 Project currentProject = new ProjectManager().CurrentProject;
                 if (currentProject == null)
@@ -756,6 +818,42 @@ internal static class ImageProjectWorkflow
                 else
                 {
                     Dictionary<string, List<Dictionary<string, object>>> pinCatalogs = new Dictionary<string, List<Dictionary<string, object>>>(StringComparer.OrdinalIgnoreCase);
+                    foreach (object pageSymbolObj in pageSymbols)
+                    {
+                        Dictionary<string, object> symbolSpec = pageSymbolObj as Dictionary<string, object>;
+                        if (symbolSpec == null) continue;
+                        List<object> designations = AsList(Get(symbolSpec, "pinDesignations"));
+                        if (designations.Count == 0) continue;
+                        string symbolId = GetString(Get(symbolSpec, "id"));
+                        string cacheKey = GetString(Get(symbolSpec, "library")) + "\\u001f" +
+                                          GetString(Get(symbolSpec, "symbol")) + "\\u001f" +
+                                          GetInt(Get(symbolSpec, "variant")).ToString(CultureInfo.InvariantCulture);
+                        List<Dictionary<string, object>> functionPins;
+                        if (!pinCatalogs.TryGetValue(cacheKey, out functionPins))
+                        {
+                            try
+                            {
+                                functionPins = GetInstalledFunctionPinCatalog(currentProject, symbolSpec);
+                                pinCatalogs.Add(cacheKey, functionPins);
+                            }
+                            catch (Exception ex)
+                            {
+                                errors.Add("Page " + number + ": cannot resolve logical EPLAN Function.Pins for pin designations on " + symbolId + ": " + ex.Message);
+                                pinCatalogs.Add(cacheKey, new List<Dictionary<string, object>>());
+                                continue;
+                            }
+                        }
+                        foreach (object designationObj in designations)
+                        {
+                            Dictionary<string, object> designation = designationObj as Dictionary<string, object>;
+                            if (designation == null) continue;
+                            int pinIndex = GetInt(Get(designation, "pinIndex"));
+                            if (pinIndex < 0 || pinIndex >= functionPins.Count)
+                                errors.Add("Page " + number + ": pin designation index " + pinIndex +
+                                    " is outside the actual EPLAN logical Function.Pins range 0.." + (functionPins.Count - 1) + " for " + symbolId + ".");
+                        }
+                    }
+
                     foreach (object connectionObj in pageConnections)
                     {
                         Dictionary<string, object> connection = connectionObj as Dictionary<string, object>;
