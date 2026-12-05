@@ -312,7 +312,6 @@ internal static class ImageProjectWorkflow
                 }
 
                 Dictionary<string, Function> pageFunctions = new Dictionary<string, Function>(StringComparer.Ordinal);
-                Dictionary<string, int> pageFunctionRotations = new Dictionary<string, int>(StringComparer.Ordinal);
                 List<object> symbols = AsList(Get(pageSpec, "symbols"));
                 foreach (object symbolObj in symbols)
                 {
@@ -344,7 +343,6 @@ internal static class ImageProjectWorkflow
                         if (pageFunctions.ContainsKey(symbolId))
                             throw new InvalidDataException("Duplicate symbol id on page " + GetInt(Get(pageSpec, "pageNumber")) + ": " + symbolId);
                         pageFunctions.Add(symbolId, function);
-                        pageFunctionRotations.Add(symbolId, rotationDeg);
                     }
                     symbolsCreated++;
                 }
@@ -644,7 +642,7 @@ internal static class ImageProjectWorkflow
                     previous = current;
                 }
             }
-            List<object> pageSymbols = pageSymbols ?? AsList(Get(page, "symbols"));
+            List<object> pageSymbols = AsList(Get(page, "symbols"));
             List<object> pageTexts = AsList(Get(page, "texts"));
             List<object> pageLines = AsList(Get(page, "graphicsLines"));
             foreach (object lineObj in pageLines)
