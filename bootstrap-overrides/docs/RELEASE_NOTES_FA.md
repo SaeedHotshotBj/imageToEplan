@@ -21,11 +21,11 @@
 
 ## آزمون‌های قابل اجرا در این محیط
 
-- `python -m pytest -q`: ۲۷ تست موفق.
-- `python -m compileall -q api tests`: موفق.
-- تمام فایل‌های JSON در بسته Parse شده‌اند.
-- JavaScript درون `web/index.html` با `node --check` بررسی شده است.
-- ساختار براکت‌های اسکریپت PowerShell به‌صورت ایستا کنترل شده؛ این بررسی جای Parser ویندوز را نمی‌گیرد.
+- `python -m pytest -q`: ۴۳ تست موفق، ۲ هشدار (آخرین CI اجراشده).
+- مرحلهٔ Parser رسمی PowerShell در GitHub Actions: موفق.
+- استخراج و بررسی نحوی JavaScript پنل وب با `node --check`: موفق.
+- فایل مدل JSON با Draft 2020-12 و تست‌های اتصال native: موفق.
+- این آزمون‌ها جایگزین کامپایل C# با DLL واقعی یا اجرای EPLAN نیستند.
 
 ## موارد نیازمند آزمون روی ویندوز دارای EPLAN 2022
 
