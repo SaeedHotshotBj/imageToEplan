@@ -988,3 +988,36 @@ def test_addin_writes_native_pin_designations_to_eplan_function_property():
     assert "GetFunctionPin(function, logicalPinIndex" in source
     assert "GetInstalledFunctionPinCatalog(currentProject, symbolSpec)" in source
     assert "Pin designation index " in source
+
+
+def test_symbol_pin_api_reports_missing_embedded_catalog_as_clear_error(tmp_path, monkeypatch):
+    import json
+    from fastapi.testclient import TestClient
+    from app import main as api
+
+    cfg = tmp_path / "api_config.json"
+    cfg.write_text(json.dumps({
+        "api_token": "M" * 64,
+        "bridge_config_path": str(tmp_path / "bridge.json"),
+        "workspace_root": str(tmp_path / "workspace"),
+    }), encoding="utf-8")
+    (tmp_path / "bridge.json").write_text(json.dumps({"token": "B" * 64}), encoding="utf-8")
+    monkeypatch.setattr(api, "CONFIG_PATH", cfg)
+
+    monkeypatch.setattr(api, "bridge_request", lambda *args, **kwargs: {
+        "ok": True, "bridgeAction": "EplanImageProjectCapabilities",
+        "supportedNativeObjects": ["SymbolReference/Function"],
+    })
+    client = TestClient(api.app)
+    response = client.get("/v1/eplan/symbol-pins", headers={"Authorization": "Bearer " + "M" * 64})
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["stage"] == "read_only_symbol_pin_catalog"
+    assert "did not include the embedded symbolPinCatalog" in detail["error"]
+
+
+def test_startup_requires_embedded_pin_catalog_without_second_eplan_action():
+    source = (ROOT / "Run-All.ps1").read_text(encoding="utf-8")
+    assert "$pinCatalogMode = [string]$caps.symbolPinCatalogMode" in source
+    assert "embedded symbol-pin diagnostics are not advertised" in source
+    assert "no second EPLAN action registration is required" in source
